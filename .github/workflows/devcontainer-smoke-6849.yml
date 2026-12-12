@@ -1,0 +1,65 @@
+name: Devcontainer smoke (PR 6849)
+
+on:
+  push:
+    branches: [validation/6849-devcontainer]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: headless
+            config: .devcontainer/devcontainer.json
+          - profile: linux-gui
+            config: .devcontainer/linux-gui/devcontainer.json
+    env:
+      CONFIG: ${{ matrix.config }}
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: e19877a2b2af1ab3746f4d44b0a9799b36f81002
+          persist-credentials: false
+      - name: Build and start the exact PR revision
+        run: |
+          test "$(git rev-parse HEAD)" = "e19877a2b2af1ab3746f4d44b0a9799b36f81002"
+          npm install --prefix "$RUNNER_TEMP/devcontainer" @devcontainers/cli@0.92.0
+          echo "$RUNNER_TEMP/devcontainer/node_modules/.bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/devcontainer/node_modules/.bin/devcontainer" up --workspace-folder "$PWD" --config "$CONFIG"
+      - name: Check both profiles and the installed Git hook
+        run: |
+          devcontainer exec --workspace-folder "$PWD" --config "$CONFIG" bash -c '
+            set -eu
+            for tool in python mypy ruff nose2; do
+              test "$(command -v "$tool")" = "$PWD/.venv/bin/$tool"
+            done
+            test -x .git/hooks/pre-commit
+            test "$(readlink -f .git/hooks/pre-commit)" = "$PWD/.hooks/pre-commit"
+            python -c "import gi, cairo, dbus; gi.require_version(\"Gtk\", \"3.0\"); gi.require_version(\"WebKit2\", \"4.1\"); from gi.repository import Gtk, WebKit2"
+          '
+      - name: Test headless display, make targets and a rejected commit
+        if: matrix.profile == 'headless'
+        run: |
+          devcontainer exec --workspace-folder "$PWD" --config "$CONFIG" bash -c '
+            set -eu
+            xdpyinfo >/dev/null
+            make check
+            make test
+            printf "value=1\n" > devcontainer_hook_probe.py
+            git add devcontainer_hook_probe.py
+            before="$(git rev-parse HEAD)"
+            if git -c user.name="Devcontainer test" -c user.email="devcontainer-test@example.invalid" commit -m "Formatting probe" >/tmp/lutris-hook-probe.log 2>&1; then
+              echo "Hook did not reject the commit" >&2
+              exit 1
+            fi
+            cat /tmp/lutris-hook-probe.log
+            grep -F "Would reformat: devcontainer_hook_probe.py" /tmp/lutris-hook-probe.log
+            test "$before" = "$(git rev-parse HEAD)"
+          '
