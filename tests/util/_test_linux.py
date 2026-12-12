@@ -60,3 +60,25 @@ class TestLinuxSystem(TestCase):
 
         self.assertEqual(fs_type, "ntfs")
         read_process_output.assert_called_once_with(["blkid", "-o", "value", "-s", "TYPE", "/dev/sdc1"])
+
+
+class TestVulkanLoader(TestCase):
+    def test_native_loader_and_driver_are_required(self):
+        machine = linux.LinuxSystem.__new__(linux.LinuxSystem)
+        for arch, missing, driver, supported in (
+            ("x86_64", ["i386"], True, True),
+            ("x86_64", ["libc6"], True, True),
+            ("x86_64", ["x86_64"], True, False),
+            ("x86_64", ["i386", "x86_64"], True, False),
+            ("x86_64", [], False, False),
+            ("i386", ["i386"], True, False),
+            ("i386", [], True, True),
+            ("aarch64", ["i386"], True, False),
+        ):
+            machine.arch = arch
+            with (
+                self.subTest(arch=arch, missing=missing, driver=driver),
+                patch.object(machine, "get_missing_lib_arch", return_value=missing),
+                patch.object(linux.vkquery, "is_vulkan_supported", return_value=driver),
+            ):
+                self.assertEqual(machine.is_vulkan_supported(), supported)
