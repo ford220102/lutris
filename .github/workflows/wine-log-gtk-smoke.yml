@@ -1,0 +1,28 @@
+name: Wine log GTK smoke (issue 7033)
+on:
+  push:
+    branches: [validation/7033-wine-log-gtk]
+permissions:
+  contents: read
+jobs:
+  gtk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 79c230fb11fea8b8da36a9847830c21601ba646a
+          persist-credentials: false
+      - name: Install system GTK and a virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xfonts-base gir1.2-gtk-3.0 python3-gi python3-yaml python3-requests
+      - name: Run both parser and real GTK log window tests
+        run: |
+          test "$(git rev-parse HEAD)" = "79c230fb11fea8b8da36a9847830c21601ba646a"
+          export XDG_CACHE_HOME="$RUNNER_TEMP/lutris-cache"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/lutris-config"
+          export XDG_DATA_HOME="$RUNNER_TEMP/lutris-data"
+          xvfb-run -a /usr/bin/python3 -m unittest -v tests.util._test_wine_log tests._test_wine_log_window 2>&1 | tee "$RUNNER_TEMP/wine-log-test.log"
+          grep -F 'Ran 4 tests' "$RUNNER_TEMP/wine-log-test.log"
+          grep -Fx 'OK' "$RUNNER_TEMP/wine-log-test.log"
