@@ -1,0 +1,48 @@
+name: Disposable GTK resize validation
+on:
+  push:
+    branches: [validation/widget-resize-ab]
+permissions:
+  contents: read
+jobs:
+  gtk-resize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK, virtual display and window manager
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus-x11 python3-gi gir1.2-gtk-3.0 xvfb xauth xfwm4 x11-utils
+      - name: Materialize exact source trees
+        run: |
+          set -eux
+          baseline=f6ad58464ea5292543c85d529e24563efb71dbbb
+          candidate=fe5a61b68a0ae2fd5aacecc73cf51aada3f7b94c
+          draft=34d92b1740ac9ac477ca532c900bde2ee2ba314c
+          git fetch --depth=2 origin "$baseline" "$candidate" "$draft"
+          git worktree add --detach "$RUNNER_TEMP/lutris-baseline" "$baseline"
+          git worktree add --detach "$RUNNER_TEMP/lutris-candidate" "$candidate"
+          test "$(git -C "$RUNNER_TEMP/lutris-baseline" rev-parse HEAD)" = "$baseline"
+          test "$(git -C "$RUNNER_TEMP/lutris-candidate" rev-parse HEAD)" = "$candidate"
+          merged_tree=$(git merge-tree --write-tree "$candidate" "$draft")
+          test "$merged_tree" = bb93dab9f9c6e17dc203f7a44e9dccf072cfd94d
+          mkdir "$RUNNER_TEMP/lutris-combined"
+          git archive "$merged_tree" | tar -x -C "$RUNNER_TEMP/lutris-combined"
+      - name: Maximize, restore and shrink actual GTK windows
+        run: |
+          set -eu
+          export GTK_TEST_SCRIPT="$PWD/.github/validation/lutris-gtk-resize.py"
+          xvfb-run -a -s '-screen 0 1422x900x24 -nolisten tcp' dbus-run-session -- bash -euc '
+            xfwm4 --compositor=off >"$RUNNER_TEMP/xfwm.log" 2>&1 &
+            manager=$!
+            trap "kill $manager 2>/dev/null || true; cat \"$RUNNER_TEMP/xfwm.log\"" EXIT
+            for i in $(seq 1 50); do
+              if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"; then break; fi
+              sleep .1
+            done
+            xprop -root _NET_SUPPORTING_WM_CHECK | grep "window id #"
+            for variant in baseline candidate combined; do
+              /usr/bin/python3 "$GTK_TEST_SCRIPT" "$RUNNER_TEMP/lutris-$variant" "$variant"
+            done
+          '
