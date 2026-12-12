@@ -1,0 +1,32 @@
+name: Devcontainer smoke test
+on:
+  push:
+    paths:
+      - ".devcontainer/**"
+      - ".github/workflows/devcontainer.yml"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build development image
+        run: docker build -t lutris-dev .devcontainer
+      - name: Set up a non-default workspace and run focused tests as vscode
+        run: |
+          set -eo pipefail
+          git archive HEAD | docker run --rm -i -u vscode -w /home/vscode lutris-dev bash -ec '
+            mkdir project
+            cd project
+            tar -xf -
+            bash .devcontainer/post-create.sh
+            .venv/bin/python -m nose2 --exclude-ci tests.util._test_linux tests.util.wine._test_proton
+          '
