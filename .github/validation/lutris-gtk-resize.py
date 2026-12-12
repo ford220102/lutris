@@ -96,10 +96,18 @@ restored = window.get_size()[0]
 window.resize(705, 600)
 drain(0.7)
 forced = window.get_size()[0]
-print(json.dumps(dict(label=label, initial=initial, maximized=maximized, restored=restored,
-                      after_resize=forced, min_before=minimum_before, min_max=minimum_max,
-                      search_size_request=search_size_request, max_width_chars=window.search_entry.get_max_width_chars())),
-      flush=True)
+result = {
+    "label": label,
+    "initial": initial,
+    "maximized": maximized,
+    "restored": restored,
+    "after_resize": forced,
+    "min_before": minimum_before,
+    "min_max": minimum_max,
+    "search_size_request": search_size_request,
+    "max_width_chars": window.search_entry.get_max_width_chars(),
+}
+print(json.dumps(result), flush=True)
 window.destroy()
 assert 680 <= initial <= 820, (label, initial)
 assert maximized >= 1300, (label, maximized)
