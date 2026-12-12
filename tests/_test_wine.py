@@ -80,6 +80,21 @@ class TestInstallerRunnerVersion(TestCase):
         installer = self.get_installer({"wine": {"version": "GE-Proton11-7"}})
         self.assertEqual(runner.get_installer_runner_version(installer, use_default=True), "GE-Proton11-7")
 
+    @patch.object(wine.proton, "get_proton_versions", return_value={})
+    def test_uninstalled_pinned_ge_proton_tag_is_kept(self, _versions):
+        runner = wine.wine()
+        installer = self.get_installer({"wine": {"version": "GE-Proton11-7"}})
+        version = runner.get_installer_runner_version(installer, use_default=True)
+        self.assertEqual(version, "GE-Proton11-7")
+
+        config = {"version": "GE-Proton11-7"}
+        runner.adjust_installer_runner_config(config)
+        self.assertEqual(config["version"], "GE-Proton11-7")
+
+        with patch.object(runner, "install_ge_proton") as install_ge_proton:
+            runner.install(None, version=version)
+        install_ge_proton.assert_called_once_with(None, "GE-Proton11-7", callback=None)
+
     def test_script_version_gets_an_architecture(self):
         runner = wine.wine()
         installer = self.get_installer({"wine": {"version": "wine-ge-8-26"}})

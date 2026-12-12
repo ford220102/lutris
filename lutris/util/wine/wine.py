@@ -244,7 +244,12 @@ def normalize_wine_version(version: str | None) -> str:
     never carry an architecture."""
     if not version:
         return ""
-    if version in (GE_PROTON_LATEST, "custom") or version in WINE_PATHS or proton.is_proton_version(version):
+    if (
+        version in (GE_PROTON_LATEST, "custom")
+        or version in WINE_PATHS
+        or proton.is_ge_proton_release(version)
+        or proton.is_proton_version(version)
+    ):
         return version
     return normalize_version_architecture(version)
 
