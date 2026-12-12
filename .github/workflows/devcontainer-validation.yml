@@ -1,0 +1,47 @@
+name: Devcontainer validation
+on:
+  push:
+    branches: [validation/devcontainer-6849]
+permissions:
+  contents: read
+jobs:
+  fresh-container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate configuration and shell syntax
+        run: |
+          python3 -m json.tool .devcontainer/devcontainer.json >/dev/null
+          python3 -m json.tool .devcontainer/linux-gui/devcontainer.json >/dev/null
+          bash -n .devcontainer/post-create.sh .devcontainer/start-headless-display.sh
+      - name: Build shared development image
+        run: docker build -t lutris-dev-validation -f .devcontainer/Dockerfile .devcontainer
+      - name: Verify fresh setup and checks
+        run: |
+          docker run --rm -v "$PWD:/source:ro" --entrypoint bash lutris-dev-validation -c '
+            set -e
+            mkdir -p /workspaces/lutris
+            cp -a /source/. /workspaces/lutris/
+            chown -R vscode:vscode /workspaces/lutris
+            cd /workspaces/lutris
+            runuser -u vscode -- bash .devcontainer/post-create.sh
+            runuser -u vscode -- env PATH="/workspaces/lutris/.venv/bin:$PATH" DISPLAY=:99 LUTRIS_ALLOW_LOCAL_PYTHON_PACKAGES=1 bash -c "
+              set -e
+              bash .devcontainer/start-headless-display.sh
+              command -v python mypy ruff nose2
+              make check
+              make style
+              make test
+              test -x .git/hooks/pre-commit
+              printf \"value=  1\\n\" > devcontainer_hook_probe.py
+              git add devcontainer_hook_probe.py
+              if git -c user.name=Validation -c user.email=validation@example.invalid commit -m probe > /tmp/hook-result.log 2>&1; then
+                cat /tmp/hook-result.log
+                echo Hook unexpectedly accepted poorly formatted code >&2
+                exit 1
+              fi
+              cat /tmp/hook-result.log
+              grep -E \"Would reformat:.*devcontainer_hook_probe.py\" /tmp/hook-result.log
+            "
+          '
