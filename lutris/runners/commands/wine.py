@@ -263,13 +263,22 @@ def create_prefix(
         elif umu_exited:
             if prefix_created:
                 break
+            if umu_command.game_process is None:
+                raise RuntimeError(_("Unable to start Umu for Wine prefix creation. See the Lutris log for details."))
+            return_code = umu_command.peek_return_code()
+            if return_code is None:
+                raise RuntimeError(
+                    _(
+                        "Umu exited before Wine prefix creation completed, but no exit status was reported. "
+                        "See the Lutris log for details."
+                    )
+                )
             raise RuntimeError(
                 _(
-                    "Umu exited unexpectedly during prefix creation (return code: %s). "
-                    "Proton could not be set up; check that a Proton build is available "
-                    "and that Lutris can reach the network."
+                    "Umu exited before Wine prefix creation completed (Lutris wrapper reported code %s). "
+                    "See the Lutris log for details."
                 )
-                % umu_command.return_code
+                % return_code
             )
         if loop_index == 60:
             logger.warning("Wine prefix creation is taking longer than expected...")

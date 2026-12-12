@@ -18,6 +18,11 @@ class FakeUmuCommand:
     def __init__(self, polls_before_exit):
         self.polls_before_exit = polls_before_exit
         self.return_code = None
+        self.game_process = object()
+        self.reported_code = None
+
+    def peek_return_code(self):
+        return self.reported_code
 
     def start(self):
         pass
@@ -68,6 +73,24 @@ class TestCreateProtonPrefix(TestCase):
     def test_raises_if_umu_exits_without_creating_prefix(self):
         with self.assertRaises(RuntimeError):
             self.create_prefix(FakeUmuCommand(polls_before_exit=0))
+
+    def test_reports_failed_start_separately(self):
+        command = FakeUmuCommand(polls_before_exit=0)
+        command.game_process = None
+        with self.assertRaisesRegex(RuntimeError, "Unable to start Umu"):
+            self.create_prefix(command)
+
+    def test_reports_missing_exit_status_without_inventing_a_cause(self):
+        command = FakeUmuCommand(polls_before_exit=0)
+        with self.assertRaisesRegex(RuntimeError, "no exit status was reported"):
+            self.create_prefix(command)
+
+    def test_reports_wrapper_status_even_when_zero(self):
+        for code in ("0", "23"):
+            command = FakeUmuCommand(polls_before_exit=0)
+            command.reported_code = code
+            with self.subTest(code=code), self.assertRaisesRegex(RuntimeError, f"Lutris wrapper reported code {code}"):
+                self.create_prefix(command)
 
     def test_relative_prefix_link_is_followed_from_its_own_directory(self):
         # The registry files are where the link really points, not where its

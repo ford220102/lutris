@@ -258,6 +258,19 @@ class MonitoredCommand:
             sys.stdout.write(line)
             sys.stdout.flush()
 
+    def peek_return_code(self) -> str | None:
+        """Read the wrapper's reported code without consuming its status file."""
+        if self.return_code is not None:
+            code = self.return_code
+        else:
+            try:
+                with open(self.env["LUTRIS_RETURN_CODE_FILE"], encoding="utf-8") as status_file:
+                    code = status_file.read(17)
+            except (OSError, UnicodeError):
+                code = self.return_code or ""
+        digits = code.removeprefix("-")
+        return code if len(code) <= 16 and digits.isascii() and digits.isdecimal() else None
+
     def get_return_code(self) -> str:
         """Get the return code from the file written by the wrapper"""
         return_code_path = self.env["LUTRIS_RETURN_CODE_FILE"]
