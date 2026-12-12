@@ -324,9 +324,10 @@ class TestAtomicWrites(TestCase):
             t.join()
 
         assert not errors
-        # All ranges should be marked — even if ordering varied and adjacent ranges coalesced
+        # All ranges should be marked — even if ordering varied
         fresh = DownloadProgress(self.progress.dest_path)
-        fresh.load()
+        assert fresh.load()
+        assert set(fresh.completed_ranges) == set(ranges)
         assert fresh.get_completed_size() == num_ranges * 100
 
     def test_save_creates_directories(self):

@@ -135,24 +135,19 @@ class GOGService(OnlineService):
             return False
         try:
             user_data = self.get_user_data()
-        except AuthenticationError:
-            return False
-        except UnauthorizedAccessError:
-            logger.warning("GOG token is invalid")
-            return False
-        except HTTPError as ex:
-            logger.exception("Failed to query user data: %s", ex)
-            return False
-        return bool(user_data and "username" in user_data)
+        except (AuthenticationError, UnauthorizedAccessError) as ex:
+            raise AuthTokenExpiredError("GOG token expired, please log in again") from ex
+        if not isinstance(user_data, dict) or not user_data.get("username"):
+            raise ValueError("Invalid GOG profile response")
+        return True
 
     def load(self) -> list[GOGGame]:
         """Load the user game library from the GOG API"""
         if not self.is_connected():
-            logger.error("User not connected to GOG")
-            return []
+            raise AuthTokenExpiredError("User not connected to GOG")
         try:
             games = [GOGGame.new_from_gog_game(game) for game in self.get_library()]
-        except AuthenticationError as ex:
+        except (AuthenticationError, UnauthorizedAccessError) as ex:
             logger.warning("GOG session expired during library load")
             raise AuthTokenExpiredError("GOG token expired, please log in again") from ex
         for game in games:
@@ -174,7 +169,6 @@ class GOGService(OnlineService):
             response_params = dict(parse_qsl(parsed_url.query))
             if "code" not in response_params:
                 logger.error("code not received from GOG")
-                logger.error(response_params)
                 return
             extra_params = {
                 "code": response_params["code"],
@@ -192,15 +186,17 @@ class GOGService(OnlineService):
         try:
             request.get()
         except HTTPError as http_error:
-            logger.error(http_error)
-            logger.error("Failed to get token.")
-            logger.warning("Clearing existing credentials")
+            # Rate limits, timeouts and server errors do not invalidate a refresh token.
+            if http_error.code not in (400, 401):
+                raise
+            logger.exception("Failed to get GOG token; clearing existing credentials")
             self.logout()
             return
 
         token = request.json
-        with open(self.token_path, "w", encoding="utf-8") as token_file:
-            token_file.write(json.dumps(token))
+        if not isinstance(token, dict) or not token.get("access_token") or not token.get("refresh_token"):
+            raise ValueError("Invalid GOG token response")
+        self._save_token(self.token_path, token)
         if not refresh_token:
             SERVICE_LOGIN.fire(self)
 
@@ -436,7 +432,7 @@ class GOGService(OnlineService):
                         "type": download.get("type", "").strip(),
                         "total_size": download.get("total_size", 0),
                         "id": str(download["id"]),
-                        "downlinks": [f.get("downlink") for f in download.get("files") or []],
+                        "downlinks": [f["downlink"] for f in download.get("files") or [] if f.get("downlink")],
                     }
                     for download in product["downloads"].get("bonus_content") or []
                 ]
@@ -448,17 +444,20 @@ class GOGService(OnlineService):
         self, downloads: dict[str, list[dict]], runner_name: str | None, language: str = "en"
     ) -> list[dict]:
         """Return available installers for a GOG game"""
-        if runner_name:
-            allowed_os = {self.runner_to_os_dict[self._normalize_runner_name(runner_name)]}
-        else:
-            allowed_os = {"linux", "windows"}
-        all_installers = downloads.get("installers", [])
-        # Prefer native Linux installers if available, otherwise fall back to Windows
-        # (scripts may need Windows installers for data extraction, engine reimplementations, etc.)
-        selected_installers = sorted(
-            [installer for installer in all_installers if installer["os"] in allowed_os],
+        # Mac installers are never usable; Linux ones are preferred over Windows ones.
+        all_installers = sorted(
+            [installer for installer in downloads.get("installers", []) if installer["os"] in ("linux", "windows")],
             key=lambda i: i["os"] != "linux",
         )
+        selected_installers = []
+        if runner_name:
+            preferred_os = self.runner_to_os_dict[self._normalize_runner_name(runner_name)]
+            selected_installers = [installer for installer in all_installers if installer["os"] == preferred_os]
+        if not selected_installers:
+            # Fall back to the installers for the other OS; scripts may deliberately want
+            # those (data extraction, engine reimplementations), and plenty of games have
+            # no native Linux build to offer a Linux runner.
+            selected_installers = all_installers
         selected_language = self.determine_language_installer(selected_installers, language)
         return [installer for installer in selected_installers if installer["language"] == selected_language]
 
@@ -467,14 +466,16 @@ class GOGService(OnlineService):
         return "linux" if runner == "linux" else "wine"
 
     def get_update_versions(self, gog_id: str, runner_name: str | None) -> dict[str, list]:
-        """Return updates available for a game, keyed by patch version"""
+        """Return updates available for a game, keyed by patch name. GOG lists each part of a
+        multi-part patch separately, under the same name; their versions are not unique, and
+        may be blank."""
 
-        filter_os = self.runner_to_os_dict.get(runner_name) if runner_name else None
+        filter_os = self.runner_to_os_dict[self._normalize_runner_name(runner_name)] if runner_name else None
 
         games_detail = self.get_game_details(gog_id)
-        patches = games_detail["downloads"]["patches"]
+        patches = (games_detail or {}).get("downloads", {}).get("patches")
         if not patches:
-            logger.info("No patches for %s", games_detail)
+            logger.info("No patches for %s", gog_id)
             return {}
         patch_versions = defaultdict(list)
         for patch in patches:
@@ -483,6 +484,11 @@ class GOGService(OnlineService):
                 if patch_os and filter_os != patch_os.casefold():
                     continue
             patch_versions[patch["name"]].append(patch)
+
+        # Some patches are offered in several languages; we want just one of them.
+        for name, parts in patch_versions.items():
+            language = self.determine_language_installer(parts)
+            patch_versions[name] = [part for part in parts if part.get("language") == language] or parts
         return patch_versions
 
     def determine_language_installer(self, gog_installers: list[dict], default_language: str = "en") -> str:
@@ -519,13 +525,8 @@ class GOGService(OnlineService):
     def get_extras_files(self, installer: "LutrisInstaller", selected_extras: list[dict]) -> list[InstallerFile]:
         extra_files = []
         for extra in selected_extras:
-            downlinks = extra.get("downlinks")
-            if downlinks:
-                links = [info for link in downlinks for info in self.get_download_info(link)]
-            elif str(extra["id"]) in selected_extras:
-                links = self.query_download_links(extra)
-            else:
-                links = []
+            downlinks = extra.get("downlinks") or []
+            links = [info for link in downlinks for info in self.get_download_info(link)]
 
             if not links:
                 logger.error("No download link for bonus content '%s' could be obtained.", extra.get("name"))
@@ -563,11 +564,10 @@ class GOGService(OnlineService):
 
     def get_patch_files(self, installer: "LutrisInstaller", installer_file_id: str) -> list[InstallerFile]:
         logger.debug("Getting patches for %s", installer.version)
-        downloads = self.get_downloads(installer.service_appid)
-        links = []
-        for patch_file in downloads["patches"]:
-            if "GOG " + patch_file["version"] == installer.version:
-                links += self.query_download_links(patch_file)
+        # get_update_installers() names the installer after the patch it applies
+        patch_name = installer.version.removeprefix("GOG ")
+        patch = self.get_update_versions(installer.service_appid, installer.runner).get(patch_name, [])
+        links = [link for part in patch for link in self.query_download_links(part)]
         return self._format_links(installer, installer_file_id, links)
 
     def _format_links(
@@ -902,46 +902,66 @@ class GOGService(OnlineService):
             from lutris.util.gog import find_installed_product_ids
 
             installed_dlc_ids = find_installed_product_ids(install_dir) - {str(appid)}
-            gogdl_setup = {
-                "game_id": appid,
-                "platform": platform,
-                "command": "update",
-            }
-            if installed_dlc_ids:
-                gogdl_setup["dlcs"] = ",".join(sorted(installed_dlc_ids))
-            return [
-                {
+
+            def depot_installer(command: str, version: str, description: str) -> dict:
+                gogdl_setup = {
+                    "game_id": appid,
+                    "platform": platform,
+                    "command": command,
+                }
+                if installed_dlc_ids:
+                    gogdl_setup["dlcs"] = ",".join(sorted(installed_dlc_ids))
+                return {
                     "name": db_game["name"],
-                    "description": _("Update via GOG depot (incremental)"),
+                    "description": description,
                     "slug": db_game["installer_slug"],
                     "game_slug": db_game["slug"],
-                    "version": "GOG depot update",
+                    "version": version,
                     "runner": runner or "wine",
                     "script": {
                         "extends": db_game["installer_slug"],
                         "installer": [{"gogdl_setup": gogdl_setup}],
                     },
                 }
+
+            # Repair rides along with updates: it's rarely needed, and it is the
+            # way out when an update left files missing or damaged.
+            return [
+                depot_installer("update", "GOG depot update", _("Update via GOG depot (incremental)")),
+                depot_installer(
+                    "repair", "GOG depot repair", _("Verify game files and re-download any that are damaged")
+                ),
             ]
 
         # Fallback: offline installer patch-based updates
         patch_versions = self.get_update_versions(appid, runner)
         patch_installers = []
-        for version in patch_versions:
-            patch = patch_versions[version]
+        for patch_name, patch in patch_versions.items():
             size = human_size(sum(part["total_size"] for part in patch))
-            patch_id = "gogpatch-%s" % slugify(patch[0]["version"])
+            patch_id = "gogpatch-%s" % slugify(patch_name)
+            if runner == "linux":
+                # Linux patches are MojoSetup archives, like the Linux installers and DLC
+                patch_runner = "linux"
+                patch_script = [
+                    {"extract": {"file": patch_id, "format": "zip", "dst": "$CACHE/GOG"}},
+                    {"merge": {"src": "$CACHE/GOG/data/noarch/", "dst": "$GAMEDIR"}},
+                ]
+            else:
+                patch_runner = "wine"
+                patch_script = [{"task": {"name": "wineexec", "executable": patch_id}}]
             installer = {
                 "name": db_game["name"],
-                "description": patch[0]["name"] + " " + size,
+                "description": patch_name + " " + size,
                 "slug": db_game["installer_slug"],
                 "game_slug": db_game["slug"],
-                "version": "GOG " + patch[0]["version"],
-                "runner": "wine",
+                # This must be unique, as the installer window picks the script by version;
+                # get_patch_files() also uses it to find the patch.
+                "version": "GOG " + patch_name,
+                "runner": patch_runner,
                 "script": {
                     "extends": db_game["installer_slug"],
                     "files": [{patch_id: "N/A:Select the patch from GOG"}],
-                    "installer": [{"task": {"name": "wineexec", "executable": patch_id}}],
+                    "installer": patch_script,
                 },
             }
             patch_installers.append(installer)

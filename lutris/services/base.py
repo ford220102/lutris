@@ -1,9 +1,11 @@
 """Generic service utilities"""
 
+import json
 import os
 import shutil
 from gettext import gettext as _
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from gi.repository import Gio
@@ -145,8 +147,15 @@ class BaseService:
             try:
                 self.is_loading = True
 
-                self.wipe_game_cache()
-                self.load()
+                # load() saves games as it goes, so it can't be made all-or-nothing. If it fails,
+                # put back what was there before instead of leaving the library emptied or half-filled.
+                previous_games = ServiceGameCollection.get_for_service(self.id)
+                try:
+                    self.wipe_game_cache()
+                    self.load()
+                except Exception:
+                    self._restore_games(previous_games)
+                    raise
                 self.load_icons()
                 self.add_installed_games()
                 logger.debug("'%s' games reloaded", self.name)
@@ -160,6 +169,13 @@ class BaseService:
 
         SERVICE_GAMES_LOADING.fire(self)
         AsyncCall(do_reload, reload_cb)
+
+    def _restore_games(self, games):
+        """Put back the cached games of this service after a failed reload"""
+        try:
+            ServiceGameCollection.replace_for_service(self.id, games)
+        except Exception:
+            logger.exception("Unable to restore the '%s' games after a failed reload", self.name)
 
     def load(self):
         logger.warning("Load method not implemented")
@@ -243,10 +259,11 @@ class BaseService:
             {"lutris_slug": lutris_game["slug"]},
             conditions={"appid": service_game["appid"], "service": self.id},
         )
+        # Only claim games no service owns yet: the installer slug of a game from another
+        # store can contain this service's name, like a GOG install of SteamWorld Dig.
         unmatched_lutris_games = get_games(
             searches={"installer_slug": self.matcher},
-            filters={"slug": lutris_game["slug"]},
-            excludes={"service": self.id},
+            filters={"slug": lutris_game["slug"], "service": [None, ""]},
         )
         for game in unmatched_lutris_games:
             logger.debug("Updating unmatched game %s", game)
@@ -453,6 +470,17 @@ class OnlineService(BaseService):
     login_window_height = 500
     login_user_agent = settings.DEFAULT_USER_AGENT
     redirect_uris = NotImplemented
+
+    @staticmethod
+    def _save_token(path: str, token: dict[str, Any]) -> None:
+        """Replace credentials only after the complete JSON file was written and closed."""
+        temp = NamedTemporaryFile(mode="w", encoding="utf-8", dir=Path(path).parent, delete=False)
+        try:
+            with temp:
+                json.dump(token, temp)
+            os.replace(temp.name, path)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
 
     def is_login_complete(self, url):
         """Check if the given URL indicates that login is complete.
