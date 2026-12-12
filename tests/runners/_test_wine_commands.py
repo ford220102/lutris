@@ -74,6 +74,20 @@ class TestCreateProtonPrefix(TestCase):
         with self.assertRaises(RuntimeError):
             self.create_prefix(FakeUmuCommand(polls_before_exit=0))
 
+    def test_relative_prefix_link_is_followed_from_its_own_directory(self):
+        # The registry files are where the link really points, not where its
+        # target would be if read relative to the current directory
+        os.makedirs(os.path.join(self.prefix, "shared"))
+        os.makedirs(os.path.join(self.prefix, "game"))
+        os.symlink("../shared", os.path.join(self.prefix, "game", "pfx"))
+        link = os.path.join(self.prefix, "game", "pfx")
+        for name in ("user.reg", "userdef.reg", "system.reg"):
+            with open(os.path.join(self.prefix, "shared", name), "w", encoding="utf-8"):
+                pass
+        self.prefix = link
+        self.create_prefix(FakeUmuCommand(polls_before_exit=0))
+
+
     def test_reports_failed_start_separately(self):
         command = FakeUmuCommand(polls_before_exit=0)
         command.game_process = None
@@ -91,20 +105,6 @@ class TestCreateProtonPrefix(TestCase):
             command.reported_code = code
             with self.subTest(code=code), self.assertRaisesRegex(RuntimeError, f"Lutris wrapper reported code {code}"):
                 self.create_prefix(command)
-
-    def test_relative_prefix_link_is_followed_from_its_own_directory(self):
-        # The registry files are where the link really points, not where its
-        # target would be if read relative to the current directory
-        os.makedirs(os.path.join(self.prefix, "shared"))
-        os.makedirs(os.path.join(self.prefix, "game"))
-        os.symlink("../shared", os.path.join(self.prefix, "game", "pfx"))
-        link = os.path.join(self.prefix, "game", "pfx")
-        for name in ("user.reg", "userdef.reg", "system.reg"):
-            with open(os.path.join(self.prefix, "shared", name), "w", encoding="utf-8"):
-                pass
-        self.prefix = link
-        self.create_prefix(FakeUmuCommand(polls_before_exit=0))
-
 
 class TestSetRegedit(TestCase):
     def get_reg_file_bytes(self, value_type="REG_SZ", key="Value", value="41,00,00,00"):
