@@ -322,8 +322,7 @@ class EpicGamesStoreService(OnlineService):
                     "locale": "en",
                 },  # type: ignore[arg-type]
             )
-            if response.status_code >= 500:
-                response.raise_for_status()
+            response.raise_for_status()
             response_data = response.json()
             for item_id in item_ids:
                 details = response_data.get(item_id)
@@ -468,21 +467,18 @@ class EpicGamesStoreService(OnlineService):
             logger.error("EGS is not installed in Lutris")
             return
 
-        egs_directory = egs_game.get("directory", "")
-        if not egs_directory:
+        egs_directory = egs_game.get("directory")
+        if not isinstance(egs_directory, str) or not egs_directory:
             logger.error("EGS install has no directory; cannot scan for games.")
             return
 
-        # Find the Wine prefix root: look for "drive_c" in the path
-        assert isinstance(egs_directory, str)
-        drive_c_index = egs_directory.find("drive_c")
-        if drive_c_index == -1:
-            logger.error(
-                "Could not determine Wine prefix from EGS directory '%s' (expected 'drive_c' in path).",
-                egs_directory,
-            )
-            return
-        egs_prefix = egs_directory[:drive_c_index].rstrip("/\\")
+        # The install directory can be the prefix itself or a path within drive_c.
+        # Match a whole path component, not a substring of a directory name.
+        egs_prefix = os.path.abspath(os.path.expanduser(egs_directory))
+        if not system.path_exists(os.path.join(egs_prefix, "drive_c")):
+            parts = egs_prefix.split(os.sep)
+            if "drive_c" in parts:
+                egs_prefix = os.sep.join(parts[: parts.index("drive_c")]) or os.sep
         logger.info("EGS detected in %s", egs_prefix)
         if not system.path_exists(os.path.join(egs_prefix, "drive_c")):
             logger.error("Invalid install of EGS at %s", egs_prefix)

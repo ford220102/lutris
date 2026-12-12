@@ -2,7 +2,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import requests
 
 from lutris import settings
 from lutris.config import LutrisConfig, write_game_config
@@ -68,3 +70,29 @@ class TestImportInstalledEGSGames(TestCase):
                     f"namespace%3A{game['service_id']}-item%3A{game['service_id']}?action=launch",
                     config["game"]["args"],
                 )
+
+    def test_import_from_prefix_root(self):
+        entry = {"directory": str(self.prefix)}
+        with (
+            patch("lutris.services.egs.get_game_by_field", return_value=entry),
+            patch("lutris.services.egs.EGSLauncher") as launcher,
+            patch("lutris.services.egs.sync_media") as sync_media,
+        ):
+            launcher.return_value.iter_manifests.return_value = []
+            EpicGamesStoreService().add_installed_games()
+        launcher.assert_called_once_with(str(self.prefix))
+        sync_media.assert_called_once_with([])
+
+
+class TestEGSCatalogErrors(TestCase):
+    def test_failed_catalog_request_is_not_treated_as_an_empty_library(self):
+        for status in (401, 403, 429, 500):
+            with self.subTest(status=status):
+                service = EpicGamesStoreService()
+                response = requests.Response()
+                response.status_code = status
+                response.url = "https://example.invalid/catalog"
+                with patch.object(service, "session", Mock()) as session:
+                    session.get.return_value = response
+                    with self.assertRaises(requests.HTTPError):
+                        service._get_batched_game_details([{"namespace": "test", "catalogItemId": "item"}])
