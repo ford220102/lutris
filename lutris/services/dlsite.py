@@ -13,7 +13,7 @@ from lutris.services.base import SERVICE_LOGIN, AuthTokenExpiredError, OnlineSer
 from lutris.services.service_game import ServiceGame
 from lutris.services.service_media import ServiceMedia
 from lutris.util.downloader import SimpleDownloader
-from lutris.util.http import HTTPError, Request
+from lutris.util.http import HTTPError, Request, UnauthorizedAccessError
 from lutris.util.log import logger
 
 
@@ -105,8 +105,10 @@ class DlsiteService(OnlineService):
             request = Request(url, headers={"Accept": "application/json"}, cookies=self.load_cookies())
             request.get()
             return True
-        except HTTPError:
-            return False
+        except (HTTPError, UnauthorizedAccessError) as ex:
+            if isinstance(ex, UnauthorizedAccessError) or ex.code == 401:
+                raise AuthTokenExpiredError("DLsite session expired, please log in again") from ex
+            raise
 
     def get_purchases(self) -> list[dict]:
         """Fetch all purchased works"""
@@ -115,11 +117,10 @@ class DlsiteService(OnlineService):
         request = Request(url, headers={"Accept": "application/json"}, cookies=self.load_cookies())
         try:
             request.get()
-        except HTTPError as ex:
-            if ex.code == 401:
+        except (HTTPError, UnauthorizedAccessError) as ex:
+            if isinstance(ex, UnauthorizedAccessError) or ex.code == 401:
                 raise AuthTokenExpiredError("DLsite session expired, please log in again") from ex
-            logger.error("Failed to fetch DLsite sales: %s", ex)
-            return purchases
+            raise
 
         data = request.json
         if data:
@@ -146,8 +147,10 @@ class DlsiteService(OnlineService):
                 data = request.json
                 if data and "works" in data:
                     works.extend(data["works"])
-            except HTTPError as ex:
-                logger.error("Failed to fetch DLsite works batch: %s", ex)
+            except (HTTPError, UnauthorizedAccessError) as ex:
+                if isinstance(ex, UnauthorizedAccessError) or ex.code == 401:
+                    raise AuthTokenExpiredError("DLsite session expired, please log in again") from ex
+                raise
 
         return works
 
