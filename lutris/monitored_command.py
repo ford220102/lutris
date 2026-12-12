@@ -212,7 +212,7 @@ class MonitoredCommand:
         self.stdout_monitor = GLib.io_add_watch(
             channel,
             GLib.PRIORITY_DEFAULT,
-            GLib.IO_IN | GLib.IO_HUP,
+            GLib.IOCondition(GLib.IO_IN | GLib.IO_HUP),
             on_output,
         )
 
