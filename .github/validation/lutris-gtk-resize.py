@@ -110,6 +110,8 @@ if label == "baseline":
 else:
     assert search_size_request == -1, search_size_request
     assert window.search_entry.get_max_width_chars() == 90
-    assert abs(minimum_max - minimum_before) <= 5, (minimum_before, minimum_max)
+    # Maximization can shrink the GTK minimum by omitting window decoration controls.
+    # The regression to guard against is an increase that blocks the original width.
+    assert minimum_max <= minimum_before + 5, (minimum_before, minimum_max)
     assert abs(restored - initial) <= 25, (initial, restored)
     assert abs(forced - 705) <= 25, forced
