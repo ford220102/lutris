@@ -5,11 +5,12 @@ from datetime import datetime
 from gettext import gettext as _
 from typing import TYPE_CHECKING
 
-from gi.repository import Gdk, GObject, Gtk, Pango
+from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 
 from lutris.gui.dialogs import FileDialog
 from lutris.gui.widgets.log_text_view import LogTextView
 from lutris.util import datapath
+from lutris.util.wine.log import find_missing_dll
 
 if TYPE_CHECKING:
     from lutris.game import Game
@@ -30,6 +31,11 @@ class LogWindow(GObject.Object):
 
         self.buffer = buffer
         self.logtextview = LogTextView(self.buffer)
+        self._diagnostic: Gtk.Label = builder.get_object("wine_diagnostic")
+        self._diagnostic_source: int | None = None
+        self._buffer_handler = self.buffer.connect("changed", self._on_buffer_changed)
+        self.window.connect("destroy", self._on_destroy)
+        self._refresh_diagnostic()
 
         scrolled_window: Gtk.ScrolledWindow = builder.get_object("scrolled_window")
         scrolled_window.add(self.logtextview)
@@ -50,6 +56,27 @@ class LogWindow(GObject.Object):
 
         self.window.connect("key-press-event", self.on_key_press_event)
         self.window.show_all()
+
+    def _on_buffer_changed(self, _buffer: Gtk.TextBuffer) -> None:
+        # Scan after a burst of output, not on every chunk inserted into the log.
+        if self._diagnostic_source is not None:
+            GLib.source_remove(self._diagnostic_source)
+        self._diagnostic_source = GLib.timeout_add(250, self._refresh_diagnostic)
+
+    def _refresh_diagnostic(self) -> bool:
+        self._diagnostic_source = None
+        text = self.buffer.get_text(self.buffer.get_start_iter(), self.buffer.get_end_iter(), True)
+        dll = find_missing_dll(text)
+        if dll:
+            self._diagnostic.set_text(_("Wine could not find a required DLL: {}").format(dll))
+        self._diagnostic.set_visible(dll is not None)
+        return GLib.SOURCE_REMOVE
+
+    def _on_destroy(self, _window: Gtk.Window) -> None:
+        self.buffer.disconnect(self._buffer_handler)
+        if self._diagnostic_source is not None:
+            GLib.source_remove(self._diagnostic_source)
+            self._diagnostic_source = None
 
     def on_key_press_event(self, widget: Gtk.ApplicationWindow, event: Gdk.EventKey) -> None:
         shift = event.state & Gdk.ModifierType.SHIFT_MASK
