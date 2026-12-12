@@ -9,7 +9,10 @@ _MISSING_DLL = re.compile(
 )
 
 
-def find_missing_dll(log: str) -> str | None:
-    """Return the first DLL Wine explicitly reported missing, if present."""
-    match = _MISSING_DLL.search(log)
-    return match[1] if match else None
+def find_missing_dlls(log: str) -> list[str]:
+    """Return distinct DLLs explicitly reported missing, in first-seen order."""
+    missing: dict[str, str] = {}
+    for match in _MISSING_DLL.finditer(log):
+        dll = match[1]
+        missing.setdefault(dll.lower(), dll)
+    return list(missing.values())

@@ -3,6 +3,7 @@
 import os
 from datetime import datetime
 from gettext import gettext as _
+from gettext import ngettext
 from typing import TYPE_CHECKING
 
 from gi.repository import Gdk, GLib, GObject, Gtk, Pango
@@ -10,7 +11,7 @@ from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 from lutris.gui.dialogs import FileDialog
 from lutris.gui.widgets.log_text_view import LogTextView
 from lutris.util import datapath
-from lutris.util.wine.log import find_missing_dll
+from lutris.util.wine.log import find_missing_dlls
 
 if TYPE_CHECKING:
     from lutris.game import Game
@@ -66,10 +67,19 @@ class LogWindow(GObject.Object):
     def _refresh_diagnostic(self) -> bool:
         self._diagnostic_source = None
         text = self.buffer.get_text(self.buffer.get_start_iter(), self.buffer.get_end_iter(), True)
-        dll = find_missing_dll(text)
-        if dll:
-            self._diagnostic.set_text(_("Wine could not find a required DLL: {}").format(dll))
-        self._diagnostic.set_visible(dll is not None)
+        dlls = find_missing_dlls(text)
+        if dlls:
+            limit = 5
+            names = ", ".join(dlls[:limit])
+            if len(dlls) > limit:
+                names = _("{names} (+{count} more)").format(names=names, count=len(dlls) - limit)
+            message = ngettext(
+                "Wine could not find a required DLL: {}",
+                "Wine could not find required DLLs: {}",
+                len(dlls),
+            )
+            self._diagnostic.set_text(message.format(names))
+        self._diagnostic.set_visible(bool(dlls))
         return GLib.SOURCE_REMOVE
 
     def _on_destroy(self, _window: Gtk.Window) -> None:
