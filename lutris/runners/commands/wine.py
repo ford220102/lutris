@@ -273,6 +273,8 @@ def create_prefix(
             )
         if loop_index == 60:
             logger.warning("Wine prefix creation is taking longer than expected...")
+    else:
+        raise RuntimeError(_("Timed out waiting for Wine prefix creation in %s.") % prefix)
     if not os.path.exists(os.path.join(prefix, "user.reg")):
         raise RuntimeError(_("No user.reg found after prefix creation in %s. The prefix is not valid.") % prefix)
     logger.info("%s Prefix created in %s", arch, prefix)

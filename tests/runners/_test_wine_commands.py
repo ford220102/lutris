@@ -69,6 +69,17 @@ class TestCreateProtonPrefix(TestCase):
         with self.assertRaises(RuntimeError):
             self.create_prefix(FakeUmuCommand(polls_before_exit=0))
 
+    def test_raises_if_umu_never_exits_even_when_registry_files_exist(self):
+        self.write_registry_files()
+        with self.assertRaisesRegex(RuntimeError, "Timed out waiting for Wine prefix creation"):
+            self.create_prefix(FakeUmuCommand(polls_before_exit=1001))
+
+    def test_raises_if_umu_times_out_with_only_user_reg(self):
+        with open(os.path.join(self.prefix, "user.reg"), "w", encoding="utf-8"):
+            pass
+        with self.assertRaisesRegex(RuntimeError, "Timed out waiting for Wine prefix creation"):
+            self.create_prefix(FakeUmuCommand(polls_before_exit=1001))
+
     def test_relative_prefix_link_is_followed_from_its_own_directory(self):
         # The registry files are where the link really points, not where its
         # target would be if read relative to the current directory
