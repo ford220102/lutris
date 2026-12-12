@@ -3,6 +3,7 @@ import os
 import subprocess
 import time
 from unittest import TestCase
+from unittest.mock import mock_open, patch
 
 from gi.repository import GLib
 
@@ -37,6 +38,32 @@ class TestGameProcessHasExited(TestCase):
 
     def test_command_that_never_started_has_exited(self):
         self.assertTrue(MonitoredCommand(["true"]).game_process_has_exited)
+
+
+class TestPeekReturnCode(TestCase):
+    def test_reads_reported_status_without_consuming_it(self):
+        command = MonitoredCommand(["true"])
+        with patch("builtins.open", mock_open(read_data="-15")) as status, patch("os.unlink") as remove:
+            self.assertEqual(command.peek_return_code(), "-15")
+        status.assert_called_once_with(command.env["LUTRIS_RETURN_CODE_FILE"], encoding="utf-8")
+        status.return_value.read.assert_called_once_with(17)
+        remove.assert_not_called()
+        self.assertIsNone(command.return_code)
+
+    def test_prefers_collected_status(self):
+        command = MonitoredCommand(["true"])
+        command.return_code = "0"
+        with patch("builtins.open") as status:
+            self.assertEqual(command.peek_return_code(), "0")
+        status.assert_not_called()
+
+    def test_missing_or_invalid_status_is_unavailable(self):
+        command = MonitoredCommand(["true"])
+        with patch("builtins.open", side_effect=FileNotFoundError):
+            self.assertIsNone(command.peek_return_code())
+        for data in ("", "not a code", "1" * 17):
+            with self.subTest(data=data), patch("builtins.open", mock_open(read_data=data)):
+                self.assertIsNone(command.peek_return_code())
 
 
 class TestStdoutWatch(TestCase):
