@@ -196,15 +196,24 @@ class MonitoredCommand:
 
         GLib.child_watch_add(self.game_process.pid, self.on_stop)  # type: ignore
 
-        # make stdout nonblocking.
-        if self.game_process.stdout:
-            fileno = self.game_process.stdout.fileno()
-            fcntl.fcntl(fileno, fcntl.F_SETFL, fcntl.fcntl(fileno, fcntl.F_GETFL) | os.O_NONBLOCK)
+        stdout = self.game_process.stdout
+        if stdout is None:
+            return
 
-        self.stdout_monitor = GLib.io_add_watch(  # type: ignore[call-arg, arg-type]
-            self.game_process.stdout,
+        # Keep ownership and reading of the pipe with subprocess.Popen.
+        fileno = stdout.fileno()
+        fcntl.fcntl(fileno, fcntl.F_SETFL, fcntl.fcntl(fileno, fcntl.F_GETFL) | os.O_NONBLOCK)
+        channel = GLib.IOChannel.unix_new(fileno)
+        channel.set_close_on_unref(False)
+
+        def on_output(_channel: GLib.IOChannel, condition: GLib.IOCondition) -> bool:
+            return self.on_stdout_output(stdout, condition)
+
+        self.stdout_monitor = GLib.io_add_watch(
+            channel,
+            GLib.PRIORITY_DEFAULT,
             GLib.IO_IN | GLib.IO_HUP,
-            self.on_stdout_output,
+            on_output,
         )
 
     def log_filter(self, line: str) -> bool:
