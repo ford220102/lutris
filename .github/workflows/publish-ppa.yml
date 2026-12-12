@@ -38,7 +38,7 @@ jobs:
     steps:
 
       - name: Checkout the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v3
 
       - name: Install build dependencies
         run: |
@@ -54,8 +54,8 @@ jobs:
           PPA_GPG_PRIVATE_KEY: ${{ secrets.PPA_GPG_PRIVATE_KEY }}
           PPA_GPG_PASSPHRASE: ${{ secrets.PPA_GPG_PASSPHRASE }}
           # Additional builds from the 24.04 (Noble) runner
-          # questing=25.10
-          NOBLE_BUILDS: "questing"
+          # None at the moment: Launchpad rejects uploads for obsolete series.
+          NOBLE_BUILDS: ""
           # Additional builds from the 22.04 (Jammy) runner
           # Note: focal (20.04) can still be built from jammy
           JAMMY_BUILDS: "focal"
