@@ -2,6 +2,7 @@
 
 No Lutris services, account data, app startup hooks, or network access.
 """
+
 import ast
 import json
 import sys
