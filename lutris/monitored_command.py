@@ -275,16 +275,26 @@ class MonitoredCommand:
 
     def on_stdout_output(self, stdout: IO[bytes], condition: GLib.IOCondition) -> bool:
         """Called by the stdout monitor to dispatch output to log handlers"""
-        if condition == GLib.IO_HUP:
+        if not self.is_running:
             self.stdout_monitor = None
             return False
-        if not self.is_running:
-            return False
         try:
-            line = stdout.read(262144).decode("utf-8", errors="ignore")
+            data: bytes | None = stdout.read(262144)
+        except BlockingIOError:
+            data = None
         except ValueError:
-            # file_desc might be closed
+            # The stream has already been closed.
+            self.stdout_monitor = None
+            return False
+        if data is None and not (condition & GLib.IO_HUP):
             return True
+        if not data:
+            self.stdout_monitor = None
+            return False
+
+        # A readable event can arrive together with HUP. Drain pending data
+        # before removing the watch at EOF.
+        line = data.decode("utf-8", errors="ignore")
         if "winemenubuilder.exe" in line:
             return True
         for log_handler in self.log_handlers:
