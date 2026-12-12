@@ -121,7 +121,6 @@ class TestWineTask(TestCase):
         wineexec.assert_called_once()
         self.assertEqual(wineexec.call_args.kwargs["arch"], "win32")
 
-
     def test_detects_architecture_after_prefix_substitution(self):
         installer = {
             "script": {"game": {}},
@@ -140,7 +139,9 @@ class TestWineTask(TestCase):
                 with (
                     self.subTest(params=params),
                     patch.object(ScriptInterpreter, "get_wine_path", return_value="/usr/bin/wine"),
-                    patch.object(interpreter, "_substitute", side_effect=lambda value: value.replace("$GAMEDIR", prefix)),
+                    patch.object(
+                        interpreter, "_substitute", side_effect=lambda value: value.replace("$GAMEDIR", prefix)
+                    ),
                     patch("lutris.runners.commands.wine.wineexec") as wineexec,
                 ):
                     interpreter.task({"name": "eject_disc", **params})
