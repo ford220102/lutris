@@ -87,7 +87,6 @@ class TestCreateProtonPrefix(TestCase):
         self.prefix = link
         self.create_prefix(FakeUmuCommand(polls_before_exit=0))
 
-
     def test_reports_failed_start_separately(self):
         command = FakeUmuCommand(polls_before_exit=0)
         command.game_process = None
@@ -105,6 +104,7 @@ class TestCreateProtonPrefix(TestCase):
             command.reported_code = code
             with self.subTest(code=code), self.assertRaisesRegex(RuntimeError, f"Lutris wrapper reported code {code}"):
                 self.create_prefix(command)
+
 
 class TestSetRegedit(TestCase):
     def get_reg_file_bytes(self, value_type="REG_SZ", key="Value", value="41,00,00,00"):
