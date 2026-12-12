@@ -40,6 +40,12 @@ class TestIsFlatpakOwnedPath(TestCase):
         self.assertTrue(is_flatpak_owned_path("~/.var/app/org.example.Game/data"))
         self.assertTrue(is_flatpak_owned_path("/var/lib/flatpak"))
 
+    def test_custom_data_home_preserves_default_and_custom_storage(self):
+        with patch.dict(os.environ, {"XDG_DATA_HOME": os.path.expanduser("~/custom-data")}):
+            self.assertTrue(is_flatpak_owned_path("~/custom-data/flatpak/app/example"))
+            self.assertTrue(is_flatpak_owned_path("~/.local/share/flatpak/app/example"))
+            self.assertFalse(is_flatpak_owned_path("~/custom-data/games/example"))
+
     def test_lookalike_and_unrelated_paths(self):
         self.assertFalse(is_flatpak_owned_path("~/.var/application"))
         self.assertFalse(is_flatpak_owned_path("/var/lib/flatpak-games/foo"))
