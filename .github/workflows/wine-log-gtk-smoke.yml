@@ -16,9 +16,10 @@ jobs:
       - name: Install system GTK and a virtual display
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth xfonts-base gir1.2-gtk-3.0 python3-gi python3-yaml python3-requests
+          sudo apt-get install -y --no-install-recommends xvfb xauth xfonts-base gir1.2-gtk-3.0 python3-gi-cairo python3-distro python3-yaml python3-requests
       - name: Run both parser and real GTK log window tests
         run: |
+          set -o pipefail
           test "$(git rev-parse HEAD)" = "79c230fb11fea8b8da36a9847830c21601ba646a"
           export XDG_CACHE_HOME="$RUNNER_TEMP/lutris-cache"
           export XDG_CONFIG_HOME="$RUNNER_TEMP/lutris-config"
