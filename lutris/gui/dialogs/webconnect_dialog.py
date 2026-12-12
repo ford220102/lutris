@@ -73,7 +73,6 @@ class WebConnectDialog(ModalDialog):
         self.set_default_size(self.service.login_window_width, self.service.login_window_height)
 
         self.webview = WebKit2.WebView.new_with_context(self.context)
-        self.webview.load_uri(service.login_url)
         self.webview.connect("load-changed", self.on_navigation)
         self.webview.connect("create", self.on_webview_popup)
         self.webview.connect("decide-policy", self.on_decide_policy)
@@ -96,6 +95,14 @@ class WebConnectDialog(ModalDialog):
         webkit_settings.set_enable_developer_extras(True)
         webkit_settings.set_enable_webgl(False)
         # self.enable_inspector()
+        logger.debug(
+            "Login WebKitGTK version: %s.%s.%s",
+            WebKit2.get_major_version(),
+            WebKit2.get_minor_version(),
+            WebKit2.get_micro_version(),
+        )
+        # Configure the view and attach its callbacks before starting navigation.
+        self.webview.load_uri(service.login_url)
         self.show_all()
 
     def on_destroy(self, _widget):
