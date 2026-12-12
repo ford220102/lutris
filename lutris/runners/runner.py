@@ -406,7 +406,7 @@ class Runner:  # pylint: disable=too-many-public-methods
         to be relative to the game's working_dir, this will try to
         adjust it to be relative to the config's instead.
         """
-        exe: str = launch_config.get("exe")
+        exe: str = launch_config.get("exe", "")
         config_working_dir = self.get_launch_config_working_dir(launch_config)
 
         if exe:
