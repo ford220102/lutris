@@ -7,6 +7,7 @@ from lutris import settings
 from lutris.database import schema
 from lutris.database.services import ServiceGameCollection
 from lutris.services.base import BaseService
+from lutris.services.egs import EGSGame, EpicGamesStoreService
 from lutris.services.service_game import ServiceGame
 
 
@@ -121,3 +122,19 @@ class TestServiceReload(TestCase):
 
         self.assertCountEqual([game["appid"] for game in ServiceGameCollection.get_for_service("fake")], ["2", "4"])
         self.assertEqual(len(ServiceGameCollection.get_for_service("other")), 1)
+
+    def test_epic_failure_after_first_write_restores_library(self):
+        EGSGame.new_from_api({"appName": "old", "title": "Old Game"}).save()
+        before = self.without_ids("egs")
+        with (
+            patch.object(EpicGamesStoreService, "token_path", ""),
+            patch.object(EpicGamesStoreService, "cache_path", ""),
+        ):
+            service = EpicGamesStoreService()
+            with patch.object(
+                service, "get_library", return_value=[{"appName": "new", "title": "New Game"}, {"appName": "broken"}]
+            ):
+                self.assertIsInstance(self.reload(service), KeyError)
+        self.assertEqual(self.without_ids("egs"), before)
+        self.assertEqual(len(ServiceGameCollection.get_for_service("other")), 1)
+        self.assertFalse(service.is_loading)

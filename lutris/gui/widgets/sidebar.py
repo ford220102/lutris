@@ -164,9 +164,11 @@ class ServiceSidebarRow(SidebarRow):
     def on_refresh_clicked(self, button):
         """Reload the service games"""
         button.set_sensitive(False)
-        if self.service.online and not self.service.is_connected():
-            self.service.logout()
-            self.service.login(parent=self.get_toplevel())  # login will trigger reload if successful
+        try:
+            if self.service.online and not self.service.is_connected():
+                raise AuthTokenExpiredError("Service is disconnected")
+        except Exception as error:
+            self.service_reloaded_cb(error)
             return
         self.service.start_reload(self.service_reloaded_cb)
 

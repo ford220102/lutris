@@ -112,7 +112,6 @@ class DlsiteService(OnlineService):
 
     def get_purchases(self) -> list[dict]:
         """Fetch all purchased works"""
-        purchases = []
         url = "https://play.dlsite.com/api/v3/content/sales"
         request = Request(url, headers={"Accept": "application/json"}, cookies=self.load_cookies())
         try:
@@ -123,10 +122,9 @@ class DlsiteService(OnlineService):
             raise
 
         data = request.json
-        if data:
-            purchases.extend(data)
-
-        return purchases
+        if not isinstance(data, list) or not all(isinstance(item, dict) and item.get("workno") for item in data):
+            raise ValueError("Invalid DLsite purchases response")
+        return data
 
     def get_works(self, work_ids: list[str]) -> list[dict]:
         """Fetch details for a list of work IDs in batches"""
@@ -145,8 +143,9 @@ class DlsiteService(OnlineService):
             try:
                 request.post(data=json.dumps(batch).encode("utf-8"))
                 data = request.json
-                if data and "works" in data:
-                    works.extend(data["works"])
+                if not isinstance(data, dict) or not isinstance(data.get("works"), list):
+                    raise ValueError("Invalid DLsite works response")
+                works.extend(data["works"])
             except (HTTPError, UnauthorizedAccessError) as ex:
                 if isinstance(ex, UnauthorizedAccessError) or ex.code == 401:
                     raise AuthTokenExpiredError("DLsite session expired, please log in again") from ex
@@ -157,7 +156,7 @@ class DlsiteService(OnlineService):
     def get_library(self):
         """Fetch user library from DLsite API"""
         purchases = self.get_purchases()
-        work_ids = [p["workno"] for p in purchases if "workno" in p]
+        work_ids = [p["workno"] for p in purchases]
 
         if not work_ids:
             return []
@@ -172,13 +171,8 @@ class DlsiteService(OnlineService):
     def load(self):
         """Load the user game library from the DLsite API"""
         if not self.is_connected():
-            logger.error("User not connected to DLsite")
-            return []
-        try:
-            games = self.get_library()
-        except AuthTokenExpiredError as ex:
-            logger.warning("DLsite session expired during library load")
-            raise ex
+            raise AuthTokenExpiredError("User not connected to DLsite")
+        games = self.get_library()
         for game in games:
             game.save()
         self.match_games()

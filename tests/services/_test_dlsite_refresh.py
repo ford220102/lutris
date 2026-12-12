@@ -61,3 +61,25 @@ class TestDlsiteRefreshErrors(TestCase):
             self.assertRaises(AuthTokenExpiredError),
         ):
             self.service.get_works(["example"])
+
+    def test_invalid_sales_are_not_an_empty_library(self):
+        for data in (None, {}, {"error": "offline"}, [{}]):
+            with self.subTest(data=data), patch("lutris.services.dlsite.Request") as request:
+                request.return_value.json = data
+                with self.assertRaises(ValueError):
+                    self.service.get_library()
+
+    def test_empty_sales_are_valid(self):
+        with patch("lutris.services.dlsite.Request") as request:
+            request.return_value.json = []
+            self.assertEqual(self.service.get_library(), [])
+
+    def test_missing_works_is_not_an_empty_batch(self):
+        with patch("lutris.services.dlsite.Request") as request:
+            request.return_value.json = {}
+            with self.assertRaises(ValueError):
+                self.service.get_works(["example"])
+
+    def test_disconnected_load_fails(self):
+        with patch.object(self.service, "is_connected", return_value=False), self.assertRaises(AuthTokenExpiredError):
+            self.service.load()
