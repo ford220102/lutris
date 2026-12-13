@@ -674,37 +674,56 @@ class TestResumeProgressCreation(TestCase):
         }
         mock_head_resp.raise_for_status = MagicMock()
 
-        call_count = [0]
+        first_range_queued = threading.Event()
+        original_put = dl._write_queue.put
+        original_writer = dl._writer_loop
+
+        def enqueue(item):
+            original_put(item)
+            if item is not None and item[2:] == (0, 999):
+                first_range_queued.set()
+
+        def delayed_writer():
+            # Force the writer to start after the second worker has failed.
+            if not dl.stop_request.wait(timeout=5):
+                raise RuntimeError("Worker failure was not signalled")
+            original_writer()
 
         def mock_get(url, headers=None, stream=None, timeout=None, cookies=None):
             resp = response_mock()
             rng = headers.get("Range", "")
             parts = rng.replace("bytes=", "").split("-")
             start, end = int(parts[0]), int(parts[1])
-            call_count[0] += 1
             # First range succeeds, second fails
             if start == 0:
                 resp.status_code = 206
                 resp.iter_content = MagicMock(return_value=[data[start : end + 1]])
             else:
+                if not first_range_queued.wait(timeout=5):
+                    raise RuntimeError("First range was not queued")
                 raise ConnectionError("Network down")
             return resp
 
         dl.stop_request = threading.Event()
         dl.MIN_CHUNK_SIZE = 100
 
-        with patch.object(dl._parallel_session, "head", return_value=mock_head_resp):
-            with patch.object(dl._parallel_session, "get", side_effect=mock_get):
-                dl.RETRY_ATTEMPTS = 1  # Don't retry in test
-                dl.async_download()
+        with (
+            patch.object(dl._parallel_session, "head", return_value=mock_head_resp),
+            patch.object(dl._parallel_session, "get", side_effect=mock_get),
+            patch.object(dl._write_queue, "put", side_effect=enqueue),
+            patch.object(dl, "_writer_loop", side_effect=delayed_writer),
+        ):
+            dl.RETRY_ATTEMPTS = 1
+            dl.async_download()
 
         # Download should have failed
         assert dl.state == dl.ERROR
         # But progress file should exist with completed range
         progress = DownloadProgress(dest)
         assert progress.load() is True
-        # At least the first range should be recorded
-        assert len(progress.completed_ranges) >= 1
+        self.assertEqual(progress.get_completed_size(), 1000)
+        self.assertEqual(progress.get_remaining_ranges(), [(1000, 1999)])
+        self.assertEqual(Path(dest).read_bytes()[:1000], data[:1000])
 
 
 class TestResumeFromProgress(TestCase):

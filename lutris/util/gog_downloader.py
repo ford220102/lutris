@@ -182,8 +182,10 @@ class GOGDownloader(BaseDownloader):
         try:
             with open(self.dest, "r+b") as f:
                 while True:
-                    if self.stop_request and self.stop_request.is_set():
-                        # Drain remaining items on cancel
+                    # A failed worker stops network producers, not the writer:
+                    # already queued ranges must be saved before the sentinel.
+                    # Explicit cancellation still discards the download.
+                    if self.state == self.CANCELLED:
                         break
                     try:
                         item = self._write_queue.get(timeout=0.5)
