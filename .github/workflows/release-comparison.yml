@@ -1,4 +1,4 @@
-name: Release comparison (isolated)
+name: Release validation (fixed candidates)
 on:
   push:
     branches: [validation/release-0.5.23-comparison]
@@ -13,16 +13,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: released-v0.5.23
-            ref: b9320331c15b1ca43c13aea8932a99483c8b34a9
-          - label: upstream-current
-            ref: 751a5ea8c575a54e88d5eb873b77c8bacdbe35c9
-          - label: login-error-candidate
-            ref: 85c4acd6f0227708c1b4a72be275fd897a293e14
           - label: portal-migration-candidate
             ref: d0f547ecfb122c1a62ccbf37d1952ff78a9a4066
+          - label: current-fixed-integration
+            ref: 66baf106c859ff9343b9b190c03585529df07c99
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.ref }}
           persist-credentials: false
