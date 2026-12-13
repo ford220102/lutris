@@ -38,6 +38,13 @@ jobs:
           export HOME=$(mktemp -d)
           cd "$HOME"
           dbus-run-session -- xvfb-run -a /usr/games/lutris --version
-          dbus-run-session -- xvfb-run -a /usr/games/lutris --list-games --json > games.json
+          # Check how the runner wraps stdout and stderr independently of Lutris.
+          dbus-run-session -- xvfb-run -a sh -c 'echo stdout-marker; echo stderr-marker >&2' > wrapper.out
+          cat wrapper.out
+          # Capture the actual executable's descriptors before the display wrapper.
+          dbus-run-session -- xvfb-run -a sh -ec '
+            /usr/games/lutris --list-games --json >games.json 2>games.stderr
+            cat games.stderr >&2
+          '
           cat -A games.json
           python3 -c 'import json; assert json.load(open("games.json")) == []'
