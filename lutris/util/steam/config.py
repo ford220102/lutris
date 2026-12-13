@@ -156,7 +156,7 @@ def get_steam_library(steamid: str) -> list[dict[str, Any]]:
         "&include_played_free_games=1".format(settings.STEAM_API_KEY, steamid)
     )
     response = requests.get(steam_games_url, timeout=30)
-    if response.status_code > 400:
+    if response.status_code >= 400:
         logger.error("Invalid response from steam: %s", response)
         return []
     json_data = response.json()
