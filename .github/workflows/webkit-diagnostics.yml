@@ -1,0 +1,24 @@
+name: WebKit diagnostics offline validation
+on:
+  push:
+    branches: [diagnostics/gog-webkit-7068]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 xvfb xauth dbus-x11
+      - run: |
+          /usr/bin/python3 -m py_compile utils/webkit-diagnostics.py
+          dbus-run-session -- xvfb-run -a /usr/bin/python3 utils/webkit-diagnostics.py --self-test
