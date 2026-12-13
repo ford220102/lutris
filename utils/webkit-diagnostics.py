@@ -44,23 +44,33 @@ def main():
     window.add(view)
     window.connect("destroy", Gtk.main_quit)
     outcome = 1 if args.self_test else 0
+    finished = False
+    failed = False
 
     def on_failed(_view, _event, _uri, error):
-        nonlocal outcome
+        nonlocal outcome, failed
+        failed = True
         print("WebKit load failed: domain=%s code=%s" % (error.domain, error.code), file=sys.stderr)
         outcome = 1
         if args.self_test:
             Gtk.main_quit()
         return False
 
-    def on_loaded(widget, event):
+    def check_offline_title(widget, *_args):
         nonlocal outcome
+        if args.self_test and finished and not failed and widget.get_title() == "Lutris WebKit self-test":
+            outcome = 0
+            print("Offline HTML test: PASS", flush=True)
+            Gtk.main_quit()
+
+    def on_loaded(widget, event):
+        nonlocal finished
         if event != WebKit2.LoadEvent.FINISHED:
             return
+        finished = True
         if args.self_test:
-            outcome = 0 if widget.get_title() == "Lutris WebKit self-test" else 1
-            print("Offline HTML test: " + ("PASS" if outcome == 0 else "FAIL"), flush=True)
-            Gtk.main_quit()
+            # Title changes can arrive after FINISHED in the UI process.
+            check_offline_title(widget)
         else:
             print("Page load finished. This tool does not upload a diagnostic report.", flush=True)
 
@@ -71,6 +81,7 @@ def main():
 
     view.connect("load-failed", on_failed)
     view.connect("load-changed", on_loaded)
+    view.connect("notify::title", check_offline_title)
     window.show_all()
     if args.self_test:
         GLib.timeout_add_seconds(30, on_timeout)
