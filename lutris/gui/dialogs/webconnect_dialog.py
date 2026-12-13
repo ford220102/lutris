@@ -130,6 +130,9 @@ class WebConnectDialog(ModalDialog):
                     logger.warning("Service login page returned HTTP %s", response.get_status_code())
                     return True
                 if self.service.requires_login_page:
+                    if resource is None:
+                        logger.warning("Service login page finished without a main resource")
+                        return True
                     resource.get_data(None, self._get_response_data_finish, None)
                 else:
                     self.service.is_login_in_progress = False
