@@ -19,6 +19,8 @@ jobs:
             ref: 751a5ea8c575a54e88d5eb873b77c8bacdbe35c9
           - label: login-error-candidate
             ref: 85c4acd6f0227708c1b4a72be275fd897a293e14
+          - label: portal-migration-candidate
+            ref: d0f547ecfb122c1a62ccbf37d1952ff78a9a4066
     steps:
       - uses: actions/checkout@v4
         with:
