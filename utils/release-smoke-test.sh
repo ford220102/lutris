@@ -345,22 +345,16 @@ add_game(**game_data)
 PY
 }
 
-# Recreate the profile an upgrading user has: an old migration_version, a custom
-# setting that must survive, and a runner config still using the pre-platform key.
-# Seeding one below the newest runs that migration and nothing else, which keeps the
-# upgrade offline: migration 13 (migrate_sortname) and 17 (retrieve_discord_appids)
-# call the lutris.net API, and lutris/migrations/__init__.py does not catch their
-# failures. Broader upgrade coverage comes from --existing-profile, which migrates a
-# copy of a real profile.
-# The fixture's E5 checks expect the model -> platform rewrite, so they describe
-# migration 18. When a migration is added, extend this fixture for the new newest
-# migration and move LEGACY_FIXTURE_MIGRATION with it.
+# Start at migration 18, before the model -> platform conversion. This avoids
+# earlier network-dependent migrations and also exercises the sidebar migration
+# added in version 20. Extend the fixture when a later migration is introduced.
 LEGACY_FIXTURE_MIGRATION=18
+LEGACY_FIXTURE_LATEST_VERSION=20
 seed_legacy_profile() {
-    mkdir -p "$P_DATA/games"
+    mkdir -p "$P_DATA/games" "$P_DATA/runners"
     cat > "$P_CONF" <<EOF
 [lutris]
-migration_version = $((EXPECTED_MIGRATION_VERSION - 1))
+migration_version = $LEGACY_FIXTURE_MIGRATION
 pga_cache_path = $P_ROOT/pga-cache
 hide_media = False
 EOF
@@ -393,6 +387,13 @@ add_game(
     configpath="legacy-emulator-1",
 )
 PY
+
+    # Linux is always available and can be suppressed, unlike runners whose
+    # installation depends on the test machine.
+    cat > "$P_DATA/runners/linux.yml" <<'EOF'
+linux:
+  visible_in_side_panel: false
+EOF
 
     # A normal game, added before the upgrade, that must keep launching after it
     # (seeded without a platform so the backfill path is exercised too).
@@ -583,14 +584,9 @@ scenario_fresh() {
 
 scenario_existing() {
     section "Existing install (upgrade)"
-    # The seed below runs only the newest migration, so the fixture and the E5 checks
-    # have to describe that one. When they no longer do, say it once, plainly, instead
-    # of leaving two unexplained E5 failures behind.
-    local newest_migration=$((EXPECTED_MIGRATION_VERSION - 1))
-    if [ "$LEGACY_FIXTURE_MIGRATION" -ne "$newest_migration" ]; then
-        local fix="the fixture asserts migration $LEGACY_FIXTURE_MIGRATION, the newest is $newest_migration"
-        fail "existing/fixture: legacy profile matches the newest migration" \
-            "$fix; update seed_legacy_profile() and E5"
+    if [ "$EXPECTED_MIGRATION_VERSION" -ne "$LEGACY_FIXTURE_LATEST_VERSION" ]; then
+        fail "existing/fixture: covers all current migrations" \
+            "update seed_legacy_profile() and E5 for migration version $EXPECTED_MIGRATION_VERSION"
     fi
     profile_reset existing
     local scenario=existing out migrated_yml
@@ -617,6 +613,10 @@ scenario_existing() {
     out=$(cat "$legacy_yml" 2>/dev/null || true)
     expect_contains "E5 migration: 'model' rewritten as 'platform'" "$out" "platform: a500"
     expect_not_contains "E5 migration: old 'model' key removed" "$out" "model:"
+
+    out=$(cat "$P_DATA/runners/linux.yml" 2>/dev/null || true)
+    expect_contains "E5 migration: hidden Linux runner becomes suppressed" "$out" "suppressed: true"
+    expect_not_contains "E5 migration: old sidebar key removed" "$out" "visible_in_side_panel:"
 
     # E6 - platform backfilled for games that had none
     expect_eq "E6 migration: linux game platform backfilled" "Linux" \

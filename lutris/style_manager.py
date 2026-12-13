@@ -77,6 +77,14 @@ class StyleManager(GObject.Object):
                 self.system_theme = self._read_value(value)
             else:
                 raise RuntimeError("Could not read color-scheme")
+        except GLib.Error as ex:
+            if ex.matches(Gio.dbus_error_quark(), Gio.DBusError.SERVICE_UNKNOWN) or ex.matches(
+                Gio.dbus_error_quark(), Gio.DBusError.NAME_HAS_NO_OWNER
+            ):
+                # A session without a desktop portal can still use the configured theme.
+                logger.debug("Desktop appearance portal unavailable: %s", ex)
+            else:
+                logger.exception("Error reading color-scheme: %s", ex)
         except Exception as ex:
             logger.exception("Error reading color-scheme: %s", ex)
 
