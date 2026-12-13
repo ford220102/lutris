@@ -62,7 +62,7 @@ def main():
             print("Offline HTML test: " + ("PASS" if outcome == 0 else "FAIL"), flush=True)
             Gtk.main_quit()
         else:
-            print("Page load finished. Review diagnostics in the window; nothing is uploaded by this script.", flush=True)
+            print("Page load finished. This tool does not upload a diagnostic report.", flush=True)
 
     def on_timeout():
         print("Offline WebKit self-test timed out.", file=sys.stderr)
