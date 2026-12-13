@@ -41,3 +41,18 @@ class TestWebConnectNavigation(TestCase):
         self.widget.get_main_resource.return_value.get_data.assert_not_called()
         self.dialog.service.login_callback.assert_not_called()
         self.dialog.destroy.assert_not_called()
+
+    def test_missing_login_page_does_not_finish_login(self):
+        self.dialog.service.requires_login_page = True
+        self.widget.get_main_resource.return_value = None
+        self.assertTrue(self.navigate(200))
+        self.assertTrue(self.dialog.service.is_login_in_progress)
+        self.dialog.service.login_callback.assert_not_called()
+        self.dialog.destroy.assert_not_called()
+
+    def test_successful_login_page_is_read(self):
+        self.dialog.service.requires_login_page = True
+        self.assertTrue(self.navigate(200))
+        self.widget.get_main_resource.return_value.get_data.assert_called_once_with(
+            None, self.dialog._get_response_data_finish, None
+        )
