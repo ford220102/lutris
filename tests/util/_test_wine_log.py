@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from lutris.util.wine.log import find_missing_dlls
+from lutris.util.wine.log import find_missing_dlls, identify_log_hints
 
 
 class TestWineLog(TestCase):
@@ -36,3 +36,21 @@ class TestWineLog(TestCase):
             for dll in ("MFC140.dll", "vcruntime140_1.dll", "mfc140.DLL", "d3dx9_43.dll")
         )
         self.assertEqual(find_missing_dlls(log), ["MFC140.dll", "vcruntime140_1.dll", "d3dx9_43.dll"])
+
+    def test_reported_dependency_families_are_deduplicated(self):
+        log = "\n".join(
+            f"0138:err:module:import_dll Library {dll} not found"
+            for dll in ("MSVCP140.dll", "mfc140.dll", "d3dx9_43.dll", "D3DX9_42.DLL", "unknown.dll")
+        )
+        self.assertEqual(identify_log_hints(log, find_missing_dlls(log)), ["vc_runtime", "d3dx9"])
+
+    def test_vulkan_memory_mapping_error_without_dll_failure(self):
+        self.assertEqual(identify_log_hints("err: VK_ERROR_MEMORY_MAP_FAILED", []), ["vulkan_map"])
+        self.assertEqual(identify_log_hints("VK_ERROR_MEMORY_MAP_FAILED_OTHER", []), [])
+
+    def test_shader_noise_threshold_and_unrelated_output(self):
+        line = "0138:fixme:d3dcompiler:compile shader\n"
+        self.assertEqual(identify_log_hints(line * 999, []), [])
+        self.assertEqual(identify_log_hints(line * 18000, []), ["shader_noise"])
+        self.assertEqual(identify_log_hints("[script.err] repeated\n" * 1000, []), [])
+        self.assertEqual(identify_log_hints("Exit with return code 53\nMSVCP140.dll", []), [])

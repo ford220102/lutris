@@ -11,7 +11,7 @@ from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 from lutris.gui.dialogs import FileDialog
 from lutris.gui.widgets.log_text_view import LogTextView
 from lutris.util import datapath
-from lutris.util.wine.log import find_missing_dlls
+from lutris.util.wine.log import find_missing_dlls, identify_log_hints
 
 if TYPE_CHECKING:
     from lutris.game import Game
@@ -68,6 +68,7 @@ class LogWindow(GObject.Object):
         self._diagnostic_source = None
         text = self.buffer.get_text(self.buffer.get_start_iter(), self.buffer.get_end_iter(), True)
         dlls = find_missing_dlls(text)
+        messages = []
         if dlls:
             limit = 5
             names = ", ".join(dlls[:limit])
@@ -78,8 +79,16 @@ class LogWindow(GObject.Object):
                 "Wine could not find required DLLs: {}",
                 len(dlls),
             )
-            self._diagnostic.set_text(message.format(names))
-        self._diagnostic.set_visible(bool(dlls))
+            messages.append(message.format(names))
+        hints = {
+            "vc_runtime": _("Check whether the game's Wine prefix has the required Microsoft Visual C++ runtime."),
+            "d3dx9": _("Check whether the game requires legacy DirectX 9 runtime components."),
+            "vulkan_map": _("Vulkan reported a memory mapping failure; check GPU memory and driver diagnostics."),
+            "shader_noise": _("The log contains extensive shader compiler debug output."),
+        }
+        messages.extend(hints[hint] for hint in identify_log_hints(text, dlls))
+        self._diagnostic.set_text("\n".join(messages))
+        self._diagnostic.set_visible(bool(messages))
         return GLib.SOURCE_REMOVE
 
     def _on_destroy(self, _window: Gtk.Window) -> None:

@@ -25,6 +25,8 @@ class TestWineLogWindow(TestCase):
             summary = dialog._diagnostic.get_text()
             self.assertEqual(summary.lower().count("mfc140.dll"), 1)
             self.assertIn("vcruntime140.dll", summary)
+            self.assertIn("Visual C++ runtime", summary)
+            self.assertIn("DirectX 9", summary)
             self.assertNotIn("c.dll", summary)
             self.assertIn("(+1 more)", summary)
             self.assertEqual(buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True), original)
