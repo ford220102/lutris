@@ -26,7 +26,7 @@ def register_runner_task(func: Callable) -> Callable:
     In that case the lookup of the task would fail in the `get_runner_command_module()`
     as that only imports runner command modules of the form `lutris.runners.commands.*`
 
-    :raises:
+    :raises InvalidRunnerCommandModuleError: If the function is outside a runner command module.
     """
     if not func.__module__.startswith("lutris.runners.commands."):
         raise InvalidRunnerCommandModuleError(

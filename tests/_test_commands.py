@@ -1,8 +1,9 @@
 """
-Test to verify that all registered commands contain at least one unit test
+Verify registration and module-scoped lookup of installer runner tasks
 """
 
 from unittest import TestCase
+from unittest.mock import patch
 
 from lutris.runners import import_task
 from lutris.runners.commands import InvalidRunnerCommandModuleError, register_runner_task
@@ -59,3 +60,17 @@ class TestCommands(TestCase):
     def test_registration_from_non_runner_command_module_raises(self):
         with self.assertRaises(InvalidRunnerCommandModuleError):
             register_runner_task(_test_task_func)
+
+    def test_registered_task_imported_into_another_runner_returns_none(self):
+        from lutris.runners.commands import wine as wine_commands
+        from lutris.runners.commands.flatpak import install_flatpak
+
+        with patch.object(wine_commands, "install_flatpak", install_flatpak, create=True):
+            self.assertIsNone(import_task("wine", "install_flatpak"))
+        self.assertIs(import_task("flatpak", "install_flatpak"), install_flatpak)
+
+    def test_alias_does_not_create_new_task_name(self):
+        from lutris.runners.commands import wine as wine_commands
+
+        with patch.object(wine_commands, "alias", wine_commands.wineexec, create=True):
+            self.assertIsNone(import_task("wine", "alias"))

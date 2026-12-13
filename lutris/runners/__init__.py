@@ -96,17 +96,12 @@ def import_runner(runner_name: str) -> type["Runner"]:
 
 
 def import_task(runner: str, task: str) -> Callable[..., Any] | None:
-    """Return a runner command task, and verifies that it is defined exactly by
-    the command module, not something it imports."""
+    """Return a task registered by the requested runner's command module."""
     try:
         runner_module = get_runner_command_module(runner)
-        func = getattr(runner_module, task)
-        qual_func_name = f"{func.__module__}.{func.__name__}"
-        if qual_func_name in REGISTERED_TASK:
-            return cast(Callable[..., Any], func)
+    except InvalidRunnerError:
         return None
-    except (AttributeError, InvalidRunnerError):
-        return None
+    return REGISTERED_TASK.get(f"{runner_module.__name__}.{task}")
 
 
 def get_installed(sort: bool = True) -> list["Runner"]:
