@@ -47,7 +47,6 @@ def set_regedit(
     wine_path=None,
     prefix=None,
     arch=WINE_DEFAULT_ARCH,
-    env=None,
 ):
     """Add keys to the windows registry.
 
@@ -73,13 +72,13 @@ def set_regedit(
     with open(reg_path, "w", encoding="utf-16") as reg_file:
         reg_file.write('Windows Registry Editor Version 5.00\n\n[%s]\n"%s"=%s\n' % (path, key, formatted_value[type]))
     logger.debug("Setting [%s]:%s=%s", path, key, formatted_value[type])
-    set_regedit_file(reg_path, wine_path=wine_path, prefix=prefix, arch=arch, env=env)
+    set_regedit_file(reg_path, wine_path=wine_path, prefix=prefix, arch=arch)
     os.remove(reg_path)
 
 
 @register_runner_task
 def set_regedit_file(
-    filename, wine_path=None, prefix=None, arch=WINE_DEFAULT_ARCH, proton_verb=None, use_32_bit_regedit=False, env=None
+    filename, wine_path=None, prefix=None, arch=WINE_DEFAULT_ARCH, proton_verb=None, use_32_bit_regedit=False
 ):
     """Apply a regedit file to the Windows registry.
 
@@ -106,13 +105,12 @@ def set_regedit_file(
         prefix=prefix,
         arch=arch,
         blocking=True,
-        env=env,
         proton_verb=proton_verb,
     )
 
 
 @register_runner_task
-def delete_registry_key(key, wine_path=None, prefix=None, arch=WINE_DEFAULT_ARCH, proton_verb=None, env=None):
+def delete_registry_key(key, wine_path=None, prefix=None, arch=WINE_DEFAULT_ARCH, proton_verb=None):
     """Deletes a registry key from a Wine prefix"""
 
     if not wine_path or proton.is_proton_path(wine_path):
@@ -125,7 +123,6 @@ def delete_registry_key(key, wine_path=None, prefix=None, arch=WINE_DEFAULT_ARCH
         prefix=prefix,
         arch=arch,
         blocking=True,
-        env=env,
         proton_verb=proton_verb,
     )
 
@@ -154,17 +151,9 @@ def is_disallowed_fs(prefix):
 
 @register_runner_task
 def create_prefix(
-    prefix,
-    wine_path=None,
-    arch=WINE_DEFAULT_ARCH,
-    overrides=None,
-    install_gecko=None,
-    install_mono=None,
-    runner=None,
-    env=None,
+    prefix, wine_path=None, arch=WINE_DEFAULT_ARCH, overrides=None, install_gecko=None, install_mono=None, runner=None
 ):
     """Create a new Wine prefix."""
-    env = env or {}
     if overrides is None:
         overrides = {}
     if not prefix:
@@ -239,8 +228,6 @@ def create_prefix(
         wineenv["WINE_SKIP_GECKO_INSTALLATION"] = "1"
     if install_mono == "False":
         wineenv["WINE_SKIP_MONO_INSTALLATION"] = "1"
-
-    wineenv.update(env)
 
     if proton.is_umu_path(wine_path) or proton.is_proton_path(wine_path):
         # All proton path prefixes are created via Umu; if you aren't using
@@ -455,7 +442,7 @@ def wineexec(
         arch = detect_arch(prefix, wine_path)
     if prefix and not is_prefix_directory(prefix):
         wine_bin = winetricks_wine if winetricks_wine and not proton.is_proton_path(wine_path) else wine_path
-        create_prefix(prefix, wine_path=wine_bin, arch=arch, runner=runner, env=env)
+        create_prefix(prefix, wine_path=wine_bin, arch=arch, runner=runner)
 
     wine_system_config = config.system_config if config else runner.system_config
     disable_runtime = disable_runtime or wine_system_config["disable_runtime"]
@@ -655,16 +642,16 @@ def winecfg(wine_path=None, prefix=None, arch=WINE_DEFAULT_ARCH, config=None, en
 
 
 @register_runner_task
-def eject_disc(wine_path: str, prefix: str, proton_verb=None, arch: str = WINE_DEFAULT_ARCH, env=None):
+def eject_disc(wine_path: str, prefix: str, proton_verb=None, arch: str = WINE_DEFAULT_ARCH):
     """Use Wine to eject a drive"""
 
     if proton.is_proton_path(wine_path):
         proton_verb = "run"
-    wineexec("eject", prefix=prefix, wine_path=wine_path, args="-a", arch=arch, proton_verb=proton_verb, env=env)
+    wineexec("eject", prefix=prefix, wine_path=wine_path, args="-a", arch=arch, proton_verb=proton_verb)
 
 
 @register_runner_task
-def install_cab_component(cabfile, component, wine_path: str, prefix=None, arch=None, proton_verb=None, env=None):
+def install_cab_component(cabfile, component, wine_path: str, prefix=None, arch=None, proton_verb=None):
     """Install a component from a cabfile in a prefix"""
 
     if proton.is_proton_path(wine_path):
@@ -672,7 +659,7 @@ def install_cab_component(cabfile, component, wine_path: str, prefix=None, arch=
     # CabInstaller applies its registry files with set_regedit_file()
     from lutris.util.wine.cabinstall import CabInstaller
 
-    CabInstaller(prefix, wine_path=wine_path, arch=arch).install(cabfile, component, proton_verb=proton_verb, env=env)
+    CabInstaller(prefix, wine_path=wine_path, arch=arch).install(cabfile, component, proton_verb=proton_verb)
 
 
 @register_runner_task
