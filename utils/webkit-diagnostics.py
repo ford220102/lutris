@@ -12,7 +12,7 @@ try:
 except ValueError:
     gi.require_version("WebKit2", "4.0")
 
-from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
+from gi.repository import GLib, Gtk, WebKit2  # type: ignore[attr-defined]  # noqa: E402
 
 DIAGNOSTICS_URL = "https://debug.challenges.cloudflare.com/"
 OFFLINE_HTML = "<html><head><title>Lutris WebKit self-test</title></head><body>Offline test</body></html>"
