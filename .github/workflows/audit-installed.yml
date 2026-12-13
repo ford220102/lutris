@@ -1,0 +1,42 @@
+name: Installed DEB smoke
+on:
+  push:
+    branches: [validation/audit-installed]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - name: Fetch and verify the corresponding unsigned audit package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=49077698245
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/$run --jq .head_sha)" = 3dfae7aef21e6227baeea4e0d7e8d121f0816f82
+          name=unsigned-packages-${{ matrix.os }}
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts > artifacts.json
+          id=$(jq -er --arg name "$name" '.artifacts[] | select(.name==$name) | .id' artifacts.json)
+          digest=$(jq -er --arg name "$name" '.artifacts[] | select(.name==$name) | .digest' artifacts.json)
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip > artifact.zip
+          echo "${digest#sha256:}  artifact.zip" | sha256sum -c -
+          unzip artifact.zip 'lutris_*.deb'
+      - name: Install with declared dependencies and check the installed client
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./lutris_*.deb dbus-x11 xvfb xauth
+          sudo apt-get check
+          dpkg-query -W lutris
+          export HOME=$(mktemp -d)
+          cd "$HOME"
+          dbus-run-session -- xvfb-run -a /usr/games/lutris --version
+          dbus-run-session -- xvfb-run -a /usr/games/lutris --list-games --json > games.json
+          python3 -c 'import json; assert json.load(open("games.json")) == []'
