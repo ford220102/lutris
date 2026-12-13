@@ -1,0 +1,93 @@
+name: Ubuntu package validation (no publishing)
+
+on:
+  push:
+    branches: [validation/audit-lutris]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    name: DEB build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends devscripts equivs dpkg-dev gettext desktop-file-utils
+          sudo mk-build-deps --install --remove --tool 'apt-get --yes --no-install-recommends' debian/control
+      - name: Report version and build unsigned binary
+        run: |
+          cat /etc/os-release
+          dpkg-parsechangelog --show-field Version
+          grep '^__version__' lutris/__init__.py
+          dpkg-checkbuilddeps
+          dpkg-buildpackage -b -us -uc
+          mkdir -p "$RUNNER_TEMP/package-validation"
+          for package in ../lutris_*.deb; do
+            dpkg-deb --info "$package"
+            dpkg-deb --contents "$package" > "$RUNNER_TEMP/package-validation/contents.txt"
+            grep -q './usr/games/lutris$' "$RUNNER_TEMP/package-validation/contents.txt"
+            cp "$package" "$RUNNER_TEMP/package-validation/"
+          done
+      - name: Build unsigned Debian source
+        run: |
+          dpkg-buildpackage -S -us -uc
+          for source in ../lutris_*.dsc; do
+            dpkg-source -x "$source" "$RUNNER_TEMP/unpacked-source"
+            cp "$source" "$RUNNER_TEMP/package-validation/"
+          done
+          cp ../lutris_*.tar.* "$RUNNER_TEMP/package-validation/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-packages-${{ matrix.os }}
+          path: ${{ runner.temp }}/package-validation/
+          if-no-files-found: error
+
+  obs:
+    name: OBS unsigned source (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev
+          make -f packaging/Makefile obs-source
+          ls -lh build/obs/
+          for source in build/obs/*.dsc; do
+            dpkg-source -x "$source" "$RUNNER_TEMP/obs-source"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-obs-source
+          path: build/obs/
+          if-no-files-found: error
+
+  appimage:
+    name: AppImage build (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build without release publication
+        run: make appimage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-appimage
+          path: dist/Lutris-*-x86_64.AppImage
+          if-no-files-found: error
