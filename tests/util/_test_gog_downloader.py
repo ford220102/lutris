@@ -1,6 +1,7 @@
 """Tests for the GOG multi-connection parallel downloader."""
 
 import os
+import queue
 import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -427,6 +428,32 @@ class TestDownloadRange(TestCase):
 
         assert dl.downloaded_size == 100
 
+    def test_incomplete_or_oversized_range_is_rejected(self):
+        for status, data in ((206, b"X" * 50), (206, b"X" * 101), (200, b"X" * 50)):
+            with self.subTest(status=status, length=len(data)):
+                dl = GOGDownloader("https://cdn.gog.com/file.bin", str(self.tmp_path / "short.bin"))
+                dl.RETRY_ATTEMPTS = 1
+                dl.stop_request = threading.Event()
+                response = response_mock(status_code=status)
+                response.iter_content.return_value = [data]
+                with patch.object(dl._parallel_session, "get", return_value=response):
+                    with self.assertRaises(IOError):
+                        dl._download_range(dl.url, {}, 0, 99)
+                while not dl._write_queue.empty():
+                    self.assertIsNone(dl._write_queue.get_nowait()[3])
+
+    def test_queue_full_then_writer_failure_unblocks_producer(self):
+        dl = GOGDownloader("https://cdn.gog.com/file.bin", str(self.tmp_path / "blocked.bin"))
+        dl.stop_request = threading.Event()
+
+        def failed_put(_item, **kwargs):
+            self.assertEqual(kwargs["timeout"], 0.25)
+            dl._writer_error_event.set()
+            raise queue.Full
+
+        with patch.object(dl._write_queue, "put", side_effect=failed_put):
+            self.assertFalse(dl._enqueue_chunk((0, b"X", 0, 0)))
+
     def test_download_range_cancellation(self):
         dest = str(self.tmp_path / "cancel_test.bin")
         dl = GOGDownloader("https://cdn.gog.com/file.bin", dest)
@@ -678,8 +705,8 @@ class TestResumeProgressCreation(TestCase):
         original_put = dl._write_queue.put
         original_writer = dl._writer_loop
 
-        def enqueue(item):
-            original_put(item)
+        def enqueue(item, **kwargs):
+            original_put(item, **kwargs)
             if item is not None and item[2:] == (0, 999):
                 first_range_queued.set()
 

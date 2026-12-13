@@ -170,6 +170,18 @@ class GOGDownloader(BaseDownloader):
             ranges.append((start, end))
         return ranges
 
+    def _enqueue_chunk(self, item: tuple[int, bytes, int, int | None]) -> bool:
+        """Wait for queue capacity only while the download and writer are active."""
+        while not self._writer_error_event.is_set():
+            if self.stop_request and self.stop_request.is_set():
+                return False
+            try:
+                self._write_queue.put(item, timeout=0.25)
+                return True
+            except queue.Full:
+                continue
+        return False
+
     def _writer_loop(self) -> None:
         """Dedicated writer thread: dequeues chunks and writes to disk.
 
@@ -206,6 +218,7 @@ class GOGDownloader(BaseDownloader):
                     # If this write completes a range, mark it in progress file
                     if range_end is not None and offset + len(data) >= range_end + 1:
                         if self._progress:
+                            f.flush()
                             self._progress.mark_range_complete(range_start, range_end)
         except Exception as ex:
             logger.error("Writer thread failed: %s", ex)
@@ -334,8 +347,18 @@ class GOGDownloader(BaseDownloader):
                                 self.stop_request.set()
             finally:
                 # Signal writer thread to exit and wait for it
-                self._write_queue.put(None)
+                while writer_thread.is_alive() and not self._writer_error_event.is_set():
+                    try:
+                        self._write_queue.put(None, timeout=0.25)
+                        break
+                    except queue.Full:
+                        continue
                 writer_thread.join(timeout=30)
+                if writer_thread.is_alive():
+                    raise RuntimeError("GOG download writer did not finish")
+                # A failed or cancelled writer may leave items in the queue.
+                # Never feed those items to a new transfer on retry.
+                self._write_queue = queue.Queue(maxsize=64)
 
             # Check for writer errors
             if self._writer_error:
@@ -450,14 +473,19 @@ class GOGDownloader(BaseDownloader):
                             return  # Writer failed, stop downloading
                         if chunk:
                             stream_bytes += len(chunk)
+                            if stream_bytes > range_size:
+                                raise IOError("GOG server returned more bytes than requested")
                             # Mark the last chunk of this range so writer knows when to
                             # record the range as complete
                             is_last_chunk = stream_bytes >= range_size
                             range_end_marker = end if is_last_chunk else None
-                            self._write_queue.put((current_offset, chunk, start, range_end_marker))
+                            if not self._enqueue_chunk((current_offset, chunk, start, range_end_marker)):
+                                return
                             current_offset += len(chunk)
                             stall_monitor.check(stream_bytes)
 
+                    if stream_bytes != range_size:
+                        raise IOError("GOG server returned an incomplete byte range")
                     return  # Success
 
             except Exception as ex:
@@ -516,13 +544,17 @@ class GOGDownloader(BaseDownloader):
                 data = chunk[slice_start:slice_end]
                 enqueued_bytes += len(data)
                 is_last = enqueued_bytes >= range_size
-                self._write_queue.put((current_offset, data, start, end if is_last else None))
+                if not self._enqueue_chunk((current_offset, data, start, end if is_last else None)):
+                    return
                 current_offset += len(data)
                 stall_monitor.check(enqueued_bytes)
 
             bytes_read += len(chunk)
             if bytes_read >= end + 1:
                 break
+
+        if enqueued_bytes != range_size:
+            raise IOError("GOG server returned an incomplete byte range")
 
     def _single_stream_download(self, url: str, headers: dict) -> None:
         """Fallback single-stream download when Range requests aren't supported.
