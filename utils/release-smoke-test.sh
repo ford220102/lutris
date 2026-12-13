@@ -392,7 +392,7 @@ PY
     # installation depends on the test machine.
     cat > "$P_DATA/runners/linux.yml" <<'EOF'
 linux:
-  visible_in_side_panel: false
+  visible_in_side_panel: true
 EOF
 
     # A normal game, added before the upgrade, that must keep launching after it
@@ -615,7 +615,7 @@ scenario_existing() {
     expect_not_contains "E5 migration: old 'model' key removed" "$out" "model:"
 
     out=$(cat "$P_DATA/runners/linux.yml" 2>/dev/null || true)
-    expect_contains "E5 migration: hidden Linux runner becomes suppressed" "$out" "suppressed: true"
+    expect_contains "E5 migration: visible Linux runner remains unsuppressed" "$out" "suppressed: false"
     expect_not_contains "E5 migration: old sidebar key removed" "$out" "visible_in_side_panel:"
 
     # E6 - platform backfilled for games that had none
