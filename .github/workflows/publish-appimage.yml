@@ -16,6 +16,7 @@ on:
 
 jobs:
   appimage:
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.release.tag_name, 'fork-preview-')
     runs-on: ubuntu-24.04
     permissions:
       # Required so action-gh-release can upload the asset.

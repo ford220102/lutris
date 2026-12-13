@@ -26,7 +26,7 @@ on:
 jobs:
   # Only build the release PPA when the event is not a prerelease, or on manual trigger.
   release-ppa:
-    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
+    if: github.event_name == 'workflow_dispatch' || (!startsWith(github.event.release.tag_name, 'fork-preview-') && github.event.release.prerelease == false)
     uses: ./.github/workflows/publish-ppa.yml
     with:
       PPA_URI: ${{ vars.PPA_RELEASE_URI }}
@@ -36,6 +36,7 @@ jobs:
 
   # Push all builds out to the staging PPA.
   staging-ppa:
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.release.tag_name, 'fork-preview-')
     uses: ./.github/workflows/publish-ppa.yml
     with:
       PPA_URI: ${{ vars.PPA_STAGING_URI }}
