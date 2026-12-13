@@ -14,8 +14,19 @@ def is_sandboxed() -> bool:
 
 def _flatpak_storage_roots() -> tuple[str, ...]:
     home = os.path.expanduser("~")
-    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
-    return (os.path.join(data_home, "flatpak"), os.path.join(home, ".var", "app"), "/var/lib/flatpak")
+    default_data_home = os.path.join(home, ".local", "share")
+    data_home = os.environ.get("XDG_DATA_HOME") or default_data_home
+    # Protect existing deployments in the conventional location even when XDG_DATA_HOME changes.
+    return tuple(
+        dict.fromkeys(
+            (
+                os.path.join(data_home, "flatpak"),
+                os.path.join(default_data_home, "flatpak"),
+                os.path.join(home, ".var", "app"),
+                "/var/lib/flatpak",
+            )
+        )
+    )
 
 
 def is_flatpak_owned_path(path: str) -> bool:

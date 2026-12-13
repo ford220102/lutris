@@ -122,8 +122,17 @@ class WebConnectDialog(ModalDialog):
                 widget.run_javascript(script, None, None)
                 return True
             if self.service.is_login_complete(url):
+                resource = widget.get_main_resource()
+                response = resource.get_response() if resource else None
+                if response and response.get_status_code() >= 400:
+                    # An error page is not evidence that authentication succeeded.
+                    # Leave the dialog open so the user can see the server's error.
+                    logger.warning("Service login page returned HTTP %s", response.get_status_code())
+                    return True
                 if self.service.requires_login_page:
-                    resource = widget.get_main_resource()
+                    if resource is None:
+                        logger.warning("Service login page finished without a main resource")
+                        return True
                     resource.get_data(None, self._get_response_data_finish, None)
                 else:
                     self.service.is_login_in_progress = False

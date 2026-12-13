@@ -54,3 +54,18 @@ class TestTranslatedMarkup(unittest.TestCase):
                     if msgstr and is_markup(msgid) and not is_valid_markup(msgstr):
                         broken.append(f"{po_path.name}: {msgstr!r}")
         self.assertEqual(broken, [])
+
+
+@unittest.skipUnless(shutil.which("make") and shutil.which("msgfmt"), "requires make and gettext")
+class TestTranslationCheck(unittest.TestCase):
+    def test_invalid_catalog_before_valid_catalog_fails_make(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            catalogs = pathlib.Path(tmp) / "po"
+            catalogs.mkdir()
+            (catalogs / "a.po").write_text("invalid catalog\n", encoding="utf-8")
+            shutil.copyfile(next(PO_DIR.glob("*.po")), catalogs / "z.po")
+            result = subprocess.run(
+                ["make", "-f", str(PO_DIR.parent / "Makefile"), "po-check"], cwd=tmp, capture_output=True
+            )
+            self.assertIn(b"a.po", result.stderr)
+            self.assertNotEqual(result.returncode, 0)

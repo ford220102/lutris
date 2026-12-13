@@ -96,3 +96,12 @@ class TestSteamLibrary(unittest.TestCase):
         self.assertEqual(games, [])
         self.assertIn("76561197960287930", "\n".join(logs.output))
         self.assertNotIn("SECRETKEY", "\n".join(logs.output))
+
+    def test_http_errors_do_not_parse_a_library(self):
+        for status in (400, 403, 503):
+            with self.subTest(status=status), patch.object(steam_config.requests, "get") as get:
+                get.return_value.status_code = status
+                get.return_value.json.side_effect = ValueError("HTML error page")
+                with self.assertLogs("lutris.util.log", level="ERROR"):
+                    self.assertEqual(steam_config.get_steam_library("123"), [])
+                get.return_value.json.assert_not_called()
