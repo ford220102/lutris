@@ -31,7 +31,7 @@ def _check_executable_exists(_option_key: str, lutris_config: LutrisConfig, *_ar
     is appended to the "command" option after word splitting
     """
     try:
-        runner = import_runner(lutris_config.runner_slug)() if lutris_config.runner_slug else None
+        runner = import_runner(lutris_config.runner_slug)(lutris_config) if lutris_config.runner_slug else None
     except InvalidRunnerError:
         runner = None
     if not runner:
@@ -39,10 +39,10 @@ def _check_executable_exists(_option_key: str, lutris_config: LutrisConfig, *_ar
         return None
 
     launch_config = kwargs.get("active_config", {})
-    exe = runner.get_launch_config_exe(launch_config) or ""
+    exe = launch_config.get("exe") or ""
     if not exe:
         return None
-    exe_path = Path(exe)
+    exe_path = Path(runner.resolve_config_path(exe, runner.get_launch_config_exe_dir(launch_config)))
     if not exe_path.is_file():
         return _("<b>Warning</b> Executable file '%s' does not exist") % (str(exe_path.resolve()),)
 
@@ -73,7 +73,6 @@ LAUNCH_CONFIG_GAME_OPTIONS: list[dict[str, Any]] = [
             "Executable file that is passed as the first argument to the runner executable or `command` option if set"
         ),
         "warning": _check_executable_exists,
-        "default_path": "",
     },
     {
         "option": "args",
@@ -124,7 +123,7 @@ class GameBox(ConfigBox):
         self._launch_config_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)
         self._launch_config_widget_generator: ConfigWidgetGenerator | None = None
 
-        self.runner = game.runner
+        self.runner = type(game.runner)(lutris_config)
         if not self.runner:
             logger.warning("No runner in game supplied to GameBox")
             return
@@ -406,10 +405,14 @@ class GameBox(ConfigBox):
 
             raw_launch_configs = self._launch_config_widget_generator.raw_config.get("launch_configs", [])
             if index < len(raw_launch_configs):
-                self._launch_config_widget_generator.raw_config_view = raw_launch_configs[index]
-                self._launch_config_widget_generator.config_view = raw_launch_configs[index]
+                launch_config = raw_launch_configs[index]
+                self._launch_config_widget_generator.default_directory = self.runner.get_launch_config_exe_dir(
+                    launch_config
+                )
+                self._launch_config_widget_generator.raw_config_view = launch_config
+                self._launch_config_widget_generator.config_view = launch_config
                 # Used to pass in the active launch configs to any callbacks that the widget generator performs
-                self._launch_config_widget_generator.callback_kwargs["active_config"] = raw_launch_configs[index]
+                self._launch_config_widget_generator.callback_kwargs["active_config"] = launch_config
 
     def _on_launch_config_option_changed(self, option_key, new_value) -> None:
         """Updates the launch config list with the name"""
