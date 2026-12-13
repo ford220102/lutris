@@ -41,4 +41,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           git rev-parse HEAD
-          xvfb-run -a bash utils/release-smoke-test.sh --scenario both --timeout 45
+          export TMPDIR="$RUNNER_TEMP/lutris-release-comparison"
+          mkdir -p "$TMPDIR"
+          if xvfb-run -a bash utils/release-smoke-test.sh --scenario both --timeout 45 --keep; then
+            exit 0
+          else
+            result=$?
+          fi
+          find "$TMPDIR" -type f -path '*/logs/*.stderr' -print0 |
+            while IFS= read -r -d '' log; do
+              if grep -q 'Traceback (most recent call last)' "$log"; then
+                printf '\\n--- %s ---\\n' "${log#"$TMPDIR/"}"
+                grep -A 30 -m 2 'Traceback (most recent call last)' "$log"
+              fi
+            done
+          exit "$result"
