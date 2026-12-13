@@ -98,7 +98,7 @@ annotation-compat:
 	python3 utils/check_annotations.py
 
 po-check:
-	@for f in po/*.po; do msgfmt --check "$$f" -o /dev/null; done
+	@for f in po/*.po; do msgfmt --check "$$f" -o /dev/null || exit 1; done
 
 mypy:
 	mypy . --python-version 3.10 --install-types --non-interactive 2>&1 | mypy-baseline filter
