@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from lutris.game_actions import SingleGameActions, nuke_home_paths
 from lutris.util import yaml as yaml_util
@@ -52,3 +52,29 @@ class TestExportConfigReview(unittest.TestCase):
         result = nuke_home_paths(data)
         self.assertNotIn("env", result["script"]["system"])
         self.assertEqual(data["script"]["system"]["env"]["TOKEN"], "synthetic-token")
+
+    def test_nonlocal_destination_is_not_used_as_a_local_path(self):
+        dialog = Mock()
+        dialog.run.return_value = yaml_util.Gtk.ResponseType.ACCEPT
+        dialog.get_file.return_value.get_path.return_value = None
+        with (
+            patch.object(yaml_util.Gtk.FileChooserNative, "new", return_value=dialog),
+            patch.object(yaml_util.Gtk, "FileFilter", return_value=Mock()),
+            patch.object(yaml_util, "write_yaml_to_file") as write,
+        ):
+            yaml_util.save_yaml_as({"game": {}}, "test.yml")
+        write.assert_not_called()
+        dialog.destroy.assert_called_once()
+
+    def test_local_destination_still_written(self):
+        dialog = Mock()
+        dialog.run.return_value = yaml_util.Gtk.ResponseType.ACCEPT
+        dialog.get_file.return_value.get_path.return_value = "/tmp/synthetic-export.yml"
+        with (
+            patch.object(yaml_util.Gtk.FileChooserNative, "new", return_value=dialog),
+            patch.object(yaml_util.Gtk, "FileFilter", return_value=Mock()),
+            patch.object(yaml_util, "write_yaml_to_file") as write,
+        ):
+            yaml_util.save_yaml_as({"game": {}}, "test.yml")
+        write.assert_called_once_with({"game": {}}, "/tmp/synthetic-export.yml")
+        dialog.destroy.assert_called_once()

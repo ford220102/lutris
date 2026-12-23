@@ -38,7 +38,7 @@ def write_yaml_to_file(config: dict[str, Any], filepath: str) -> None:
             os.unlink(temp_path)
 
 
-def save_yaml_as(config: dict, default_name: str) -> None:
+def save_yaml_as(config: dict[str, Any], default_name: str) -> None:
     dialog = Gtk.FileChooserNative.new(
         title="Save as", parent=None, action=Gtk.FileChooserAction.SAVE, accept_label="_Save", cancel_label="_Cancel"
     )
@@ -54,6 +54,9 @@ def save_yaml_as(config: dict, default_name: str) -> None:
         response = dialog.run()
         if response == Gtk.ResponseType.ACCEPT:
             if file := dialog.get_file():
-                write_yaml_to_file(config, file.get_path())
+                if path := file.get_path():
+                    write_yaml_to_file(config, path)
+                else:
+                    logger.warning("Cannot export to a non-local file")
     finally:
         dialog.destroy()
