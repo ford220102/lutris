@@ -85,6 +85,19 @@ class TestFSUAERomSelection(unittest.TestCase):
                 command = self.command(settings)
                 self.assertFalse(any(arg.startswith("--kickstart_file=") for arg in command))
 
+    def test_legacy_model_alias(self):
+        command = self.command({"model": "A1200", "kickstarts_dir": str(self.folder)})
+        self.assertIn("--amiga_model=A1200", command)
+        self.assertIn(f"--kickstart_file={self.roms['A1200']}", command)
+
+    def test_manual_extension_completes_cd_bundle(self):
+        Path(self.extensions["CD32"]).unlink()
+        command = self.command(
+            {"platform": "CD32", "kickstarts_dir": str(self.folder), "kickstart_ext_file": "manual-extension.rom"}
+        )
+        self.assertIn(f"--kickstart_file={self.roms['CD32']}", command)
+        self.assertIn("--kickstart_ext_file=manual-extension.rom", command)
+
     def test_not_following_symlinks(self):
         original = Path(self.roms["A500"])
         outside = self.folder / "other"
