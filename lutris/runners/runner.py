@@ -705,9 +705,15 @@ class Runner:  # pylint: disable=too-many-public-methods
         to check_installed()."""
         if suppress_allowed and self.is_suppressed():
             return False
+        if not self.has_required_components(**kwargs):
+            return False
         if self.check_installed(**kwargs):
             return True
         return bool(flatpak_allowed and self.flatpak_id and flatpak.is_app_installed(self.flatpak_id))
+
+    def has_required_components(self, **kwargs) -> bool:
+        """Check game-specific requirements shared by native and Flatpak installations."""
+        return True
 
     def check_installed(self, **kwargs) -> bool:
         """Return whether the runner is physically present on the system.

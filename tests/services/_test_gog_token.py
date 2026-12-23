@@ -36,3 +36,25 @@ class TestGOGRequestTokenErrors(unittest.TestCase):
         with self.assertLogs("lutris.util.log", level="ERROR"):
             self._request_token_failing_with(HTTPError("HTTP Error 400: Bad Request", code=400))
         self.assertTrue(self.logout_called)
+
+    def test_transient_client_errors_keep_credentials(self):
+        for code in (408, 429):
+            with self.subTest(code=code):
+                with self.assertRaises(HTTPError):
+                    self._request_token_failing_with(HTTPError("retry later", code=code))
+                self.assertFalse(self.logout_called)
+
+    def test_invalid_token_does_not_replace_credentials(self):
+        with patch("lutris.services.gog.Request") as request, patch.object(self.service, "_save_token") as save:
+            request.return_value.json = {"error": "unavailable"}
+            with self.assertRaises(ValueError):
+                self.service.request_token(refresh_token="refresh")
+            save.assert_not_called()
+
+    def test_profile_failure_reaches_reload(self):
+        with (
+            patch.object(self.service, "is_authenticated", return_value=True),
+            patch.object(self.service, "get_user_data", side_effect=HTTPError("offline")),
+            self.assertRaises(HTTPError),
+        ):
+            self.service.load()

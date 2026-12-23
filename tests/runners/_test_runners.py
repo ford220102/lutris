@@ -173,6 +173,7 @@ class SuppressedRunnerInstalledForTest(DatabaseTester):
         with (
             patch("lutris.runners.runner.Runner.is_suppressed", return_value=True),
             patch.object(runner_class, "check_installed", return_value=True),
+            patch.object(runner_class, "has_required_components", return_value=True),
             patch("lutris.runners.wine.wine.get_installer_runner_version", return_value="lutris-7.2-2-x86_64"),
         ):
             return runner_class().is_installed_for(interpreter)

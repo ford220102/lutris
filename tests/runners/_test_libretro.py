@@ -109,12 +109,14 @@ class TestLibretroCoreInfo(unittest.TestCase):
         runner.config = MagicMock(
             game_config={"core": "mgba", "main_file": str(rom)}, runner_config={}, system_config={}
         )
-        self.assertFalse(runner.check_installed())
+        # Binary presence is distinct from the required game-specific core.
+        self.assertTrue(runner.check_installed())
+        self.assertFalse(runner.is_installed(suppress_allowed=False))
 
         managed_core = retroarch / "cores" / "mgba_libretro.so"
         managed_core.parent.mkdir()
         managed_core.touch()
-        self.assertTrue(runner.check_installed())
+        self.assertTrue(runner.is_installed(suppress_allowed=False))
         self.assertIn(f"--libretro={managed_core}", runner.play()["command"])
 
         custom_core = configured / "mgba_libretro.so"
@@ -183,3 +185,29 @@ class TestLibretroCoreInfo(unittest.TestCase):
             with patch("lutris.util.system.remove_folder") as mock_remove_folder:
                 runner.uninstall(version="mgba")
                 mock_remove_folder.assert_called_with(runner.get_core_path("mgba"), None)
+
+
+class TestLibretroCoreRequirement(unittest.TestCase):
+    def test_flatpak_cannot_hide_missing_native_core(self):
+        runner = libretro()
+        interpreter = MagicMock()
+        interpreter.installer.script = {"game": {"core": "mgba"}}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(runner, "get_cores_directory", return_value=directory),
+            patch("lutris.runners.runner.Runner.check_installed", return_value=True),
+            patch("lutris.runners.runner.flatpak.is_app_installed", return_value=True),
+        ):
+            self.assertFalse(runner.is_installed_for(interpreter))
+            self.assertFalse(runner.is_installed(version="mgba", suppress_allowed=False))
+            Path(runner.get_core_path("mgba")).touch()
+            self.assertTrue(runner.is_installed_for(interpreter))
+
+    def test_flatpak_fallback_without_requested_core(self):
+        runner = libretro()
+        with (
+            patch("lutris.runners.runner.Runner.check_installed", return_value=False),
+            patch("lutris.runners.runner.flatpak.is_app_installed", return_value=True),
+        ):
+            self.assertTrue(runner.is_installed(suppress_allowed=False))
+            self.assertFalse(runner.is_installed(flatpak_allowed=False, suppress_allowed=False))

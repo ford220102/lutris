@@ -33,3 +33,32 @@ class TestLoadRaisesOnFailure(TestCase):
         ):
             with self.assertRaises(AuthTokenExpiredError):
                 service.load()
+
+
+class TestSteamMetadata(TestCase):
+    def test_missing_playtime_preserves_existing_value(self):
+        with (
+            patch("lutris.services.base.BaseService.match_game"),
+            patch("lutris.services.steam.sql.db_update") as update,
+        ):
+            SteamService().match_game({"appid": 1, "details": "{}"}, None)
+            update.assert_not_called()
+
+    def test_zero_playtime_is_not_missing(self):
+        with (
+            patch("lutris.services.base.BaseService.match_game"),
+            patch("lutris.services.steam.get_games", return_value=[{"id": 8}]),
+            patch("lutris.services.steam.sql.db_update") as update,
+        ):
+            SteamService().match_game({"appid": 1, "details": '{"playtime_forever": 0}'}, None)
+            self.assertEqual(update.call_args.args[2], {"playtime": 0})
+
+    def test_exclude_runtime_with_numeric_appid(self):
+        with (
+            patch("lutris.services.steam.get_active_steamid64", return_value="1"),
+            patch("lutris.services.steam.get_steam_library", return_value=[{"appid": 228980}]),
+            patch.object(SteamService, "match_games"),
+            patch("lutris.services.steam.SteamGame.new_from_steam_game") as create,
+        ):
+            SteamService().load()
+            create.assert_not_called()
