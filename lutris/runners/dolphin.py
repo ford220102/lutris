@@ -5,7 +5,7 @@ from gettext import gettext as _
 from lutris.exceptions import MissingGameExecutableError
 
 # Lutris Modules
-from lutris.runners.runner import Runner
+from lutris.runners.runner import Runner, flatpak_preference_option
 from lutris.util import system
 
 PLATFORMS = [_("Nintendo GameCube"), _("Nintendo Wii")]
@@ -20,6 +20,7 @@ class dolphin(Runner):
     ]
     runnable_alone = True
     runner_executable = "dolphin/Dolphin_Emulator-2512-anylinux-x86_64.AppImage"
+    supports_flatpak_preference = True
     flatpak_id = "org.DolphinEmu.dolphin-emu"
     download_url = "https://github.com/pkgforge-dev/Dolphin-emu-AppImage/releases/download/2512%402026-01-26_1769467304/Dolphin_Emulator-2512-anylinux-x86_64.AppImage"
     game_options = [
@@ -37,6 +38,7 @@ class dolphin(Runner):
         },
     ]
     runner_options = [
+        flatpak_preference_option(),
         {
             "option": "batch",
             "type": "bool",
