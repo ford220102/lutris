@@ -9,6 +9,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,7 @@ def _classify(fd: int, name: str, mode: int) -> str | None:
     if not mode & 0o111 or ".so" in path.name.casefold():
         return None
     if header.startswith(b"\x7fELF") and len(header) >= 18 and header[5] in (1, 2):
-        endian = "little" if header[5] == 1 else "big"
+        endian: Literal["little", "big"] = "little" if header[5] == 1 else "big"
         if int.from_bytes(header[16:18], endian) in (2, 3):
             return "linux"
     if header.startswith(b"#!") and suffix == ".sh":
