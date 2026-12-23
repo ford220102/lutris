@@ -3,7 +3,7 @@
 from collections import namedtuple
 from typing import Any
 
-import dbus
+from gi.repository import Gio, GLib
 
 from lutris.settings import DEFAULT_RESOLUTION_HEIGHT, DEFAULT_RESOLUTION_WIDTH
 from lutris.util.display import DisplayManager
@@ -15,7 +15,7 @@ DisplayConfig = namedtuple("DisplayConfig", ("monitors", "name", "position", "tr
 class Output:
     """Representation of a physical display output"""
 
-    def __init__(self, output_info: dbus.Struct):
+    def __init__(self, output_info: tuple[Any, ...]):
         self._output = output_info
 
     def __repr__(self) -> str:
@@ -93,7 +93,7 @@ class Output:
 class DisplayMode:
     """Representation of a screen mode (resolution, refresh rate)"""
 
-    def __init__(self, mode_info: dbus.Struct):
+    def __init__(self, mode_info: tuple[Any, ...]):
         self.mode_info = mode_info
 
     def __str__(self) -> str:
@@ -140,7 +140,7 @@ class CRTC:
     setting different CRTCs to the same coordinates.
     """
 
-    def __init__(self, crtc_info: dbus.Struct):
+    def __init__(self, crtc_info: tuple[Any, ...]):
         self.crtc_info = crtc_info
 
     def __repr__(self) -> str:
@@ -247,7 +247,7 @@ class MonitorMode(DisplayMode):
 class Monitor:
     """A physical monitor"""
 
-    def __init__(self, monitor: dbus.Struct):
+    def __init__(self, monitor: tuple[Any, ...]):
         self._monitor = monitor
 
     def get_current_mode(self) -> MonitorMode | None:
@@ -310,7 +310,7 @@ class LogicalMonitor:
     scaling information.
     """
 
-    def __init__(self, lm_info: dbus.Struct, monitors: list[Monitor]):
+    def __init__(self, lm_info: tuple[Any, ...], monitors: list[Monitor]):
         self._lm = lm_info
         self._monitors = monitors
 
@@ -379,13 +379,16 @@ class LogicalMonitor:
 class DisplayState:
     """Snapshot of a display configuration at a given time"""
 
-    def __init__(self, interface: dbus.Interface):
+    def __init__(self, interface: Gio.DBusProxy):
         self.interface = interface
         self._state = self.load_state()
 
-    def load_state(self) -> dbus.Struct:
+    def load_state(self) -> tuple[Any, ...]:
         """Return current state from dbus interface"""
-        return self.interface.GetCurrentState()
+        state = self.interface.call_sync("GetCurrentState", None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()
+        if not isinstance(state, tuple) or len(state) != 4:
+            raise ValueError("Invalid Mutter GetCurrentState reply")
+        return state
 
     @property
     def serial(self) -> int:
@@ -438,11 +441,38 @@ class MutterDisplayConfig:
     PERSISTENT_METHOD = 2
 
     def __init__(self) -> None:
-        session_bus = dbus.SessionBus()
-        proxy_obj = session_bus.get_object(self.namespace, self.dbus_path)
-        self.interface = dbus.Interface(proxy_obj, dbus_interface=self.namespace)
-        self.resources = self.interface.GetResources()
+        self.interface = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION,
+            Gio.DBusProxyFlags.DO_NOT_AUTO_START | Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES,
+            None,
+            self.namespace,
+            self.dbus_path,
+            self.namespace,
+            None,
+        )
+        self.resources = self._get_resources()
         self.current_state = DisplayState(self.interface)
+
+    def _get_resources(self) -> tuple[Any, ...]:
+        resources = self.interface.call_sync("GetResources", None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()
+        if not isinstance(resources, tuple) or len(resources) != 6:
+            raise ValueError("Invalid Mutter GetResources reply")
+        return resources
+
+    @staticmethod
+    def _build_apply_parameters(serial: int, method: int, display_configs: list[DisplayConfig]) -> GLib.Variant:
+        monitors = [
+            (
+                config.position[0],
+                config.position[1],
+                float(config.scale),
+                int(config.transform),
+                bool(config.primary),
+                [(str(name), str(mode), {}) for name, mode in config.monitors],
+            )
+            for config in display_configs
+        ]
+        return GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, method, monitors, {}))
 
     @property
     def serial(self) -> int:
@@ -603,23 +633,10 @@ class MutterDisplayConfig:
         if not display_configs:
             logger.error("No display config given, not applying anything")
             return
-        self.resources = self.interface.GetResources()
+        self.resources = self._get_resources()
         self.current_state = DisplayState(self.interface)
-        monitors_config = [
-            [
-                config.position[0],
-                config.position[1],
-                dbus.Double(config.scale),
-                dbus.UInt32(config.transform),
-                config.primary,
-                [
-                    [dbus.String(str(display_name)), dbus.String(str(mode)), {}]
-                    for display_name, mode in config.monitors
-                ],
-            ]
-            for config in display_configs
-        ]
-        self.interface.ApplyMonitorsConfig(self.current_state.serial, self.TEMPORARY_METHOD, monitors_config, {})
+        parameters = self._build_apply_parameters(self.current_state.serial, self.TEMPORARY_METHOD, display_configs)
+        self.interface.call_sync("ApplyMonitorsConfig", parameters, Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
 
 
 class MutterDisplayManager(DisplayManager):

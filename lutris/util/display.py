@@ -9,13 +9,6 @@ import os
 import subprocess
 from typing import Any
 
-try:
-    from dbus.exceptions import DBusException
-
-    DBUS_AVAILABLE = True
-except ImportError:
-    DBUS_AVAILABLE = False
-
 from gi.repository import Gdk, GLib, Gio
 
 from lutris.util import cache_single
@@ -117,15 +110,12 @@ def get_display_manager() -> DisplayManager:
     from lutris.util.graphics.displayconfig import MutterDisplayManager
     from lutris.util.graphics.xrandr import LegacyDisplayManager
 
-    if DBUS_AVAILABLE:
-        try:
-            return MutterDisplayManager()
-        except DBusException as ex:
-            logger.debug("Mutter DBus service not reachable: %s", ex)
-        except Exception as ex:  # pylint: disable=broad-except
-            logger.exception("Failed to instantiate MutterDisplayConfig. Please report with exception: %s", ex)
-    else:
-        logger.error("DBus is not available, Lutris was not properly installed.")
+    try:
+        return MutterDisplayManager()
+    except GLib.Error as ex:
+        logger.debug("Mutter DBus service not reachable: %s", ex)
+    except Exception as ex:  # pylint: disable=broad-except
+        logger.exception("Failed to instantiate MutterDisplayConfig. Please report with exception: %s", ex)
 
     return LegacyDisplayManager()
 
