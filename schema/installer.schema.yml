@@ -1,4 +1,4 @@
-No one knows what this file does or how to use it
+# No one knows what this file does or how to use it
 
 
 
@@ -449,6 +449,27 @@ properties:
                 exit:
                   type: boolean
                   description: Exit DOSBox when the executable is terminated
+            show_text:
+              type: object
+              description: Display plain text or a UTF-8 installer file and pause for the user
+              additionalProperties: false
+              properties:
+                text:
+                  type: string
+                file:
+                  type: string
+                  minLength: 1
+                require_acceptance:
+                  type: boolean
+                description:
+                  type: string
+              oneOf:
+                - required: [ text ]
+                - required: [ file ]
+            agreement:
+              type: string
+              minLength: 1
+              description: Display a UTF-8 installer file and require explicit acceptance
             input_menu:
               type: object
               description: Display a drop-down menu with options
@@ -483,6 +504,8 @@ properties:
             - required: [ write_json ]
             - required: [ task ]
             - required: [ input_menu ]
+            - required: [ show_text ]
+            - required: [ agreement ]
       system:
         type: object
         description: System configuration directives

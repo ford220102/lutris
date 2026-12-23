@@ -237,6 +237,56 @@ class CommandsMixin:
             )
         logger.debug("Extract done")
 
+    def show_text(self, data):
+        """Show plain installer text with an optional, explicit acknowledgement."""
+        if not isinstance(data, dict) or ("text" in data) == ("file" in data):
+            raise ScriptingError(_("show_text requires exactly one text or file argument"))
+        require_acceptance = data.get("require_acceptance", False)
+        if not isinstance(require_acceptance, bool):
+            raise ScriptingError(_("require_acceptance must be a boolean"))
+        if "file" in data:
+            reference = data["file"]
+            if not isinstance(reference, str) or not reference:
+                raise ScriptingError(_("Invalid installer text file"))
+            try:
+                path = Path(self._get_file_path(reference)).resolve(strict=True)
+                roots = [
+                    Path(value).resolve(strict=True)
+                    for value in (self.target_path, self.cache_path)
+                    if value and os.path.isdir(value)
+                ]
+                if not any(root in path.parents for root in roots) or not path.is_file():
+                    raise ScriptingError(_("Text file must be inside the installer cache or game folder"))
+                with path.open("rb") as stream:
+                    content = stream.read(262145)
+                if len(content) > 262144:
+                    raise ScriptingError(_("Installer text exceeds 256 KiB"))
+                text = content.decode("utf-8-sig")
+            except (OSError, UnicodeError) as error:
+                raise ScriptingError(_("Cannot read installer text file")) from error
+        else:
+            text = data["text"]
+            if not isinstance(text, str) or len(text.encode("utf-8")) > 262144:
+                raise ScriptingError(_("Invalid or oversized installer text"))
+
+        resumed = False
+
+        def continue_install(accepted):
+            nonlocal resumed
+            if resumed:
+                return
+            if require_acceptance and accepted is not True:
+                raise ScriptingError(_("The installer requires explicit acknowledgement"))
+            resumed = True
+            self._iter_commands()
+
+        self.interpreter_ui_delegate.begin_text_page(text, require_acceptance, continue_install)
+        return "STOP"
+
+    def agreement(self, file):
+        """Display an installer text file and require an explicit acceptance."""
+        return self.show_text({"file": file, "require_acceptance": True})
+
     def input_menu(self, data):
         """Display an input request as a dropdown menu with options."""
         self._check_required_params("options", data, "input_menu")
