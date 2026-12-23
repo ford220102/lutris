@@ -60,6 +60,16 @@ class TestMoveWithoutOverwriting(unittest.TestCase):
         with open(os.path.join(folder, name), encoding="utf-8") as read_file:
             return read_file.read()
 
+    def test_does_not_merge_into_symlink_to_directory(self):
+        self.write_file(self.source, "saves/slot1.sav", "source")
+        external = os.path.join(os.path.dirname(self.source), "external")
+        os.makedirs(external)
+        os.makedirs(os.path.dirname(self.destination))
+        os.symlink(external, self.destination)
+        move_without_overwriting(self.source, self.destination)
+        self.assertEqual(os.listdir(external), [])
+        self.assertEqual(self.read_file(self.source, "saves/slot1.sav"), "source")
+
     def test_folder_is_moved_to_a_new_destination(self):
         self.write_file(self.source, "saves/slot1.sav", "source")
         move_without_overwriting(self.source, self.destination)

@@ -434,7 +434,12 @@ def merge_folders(source: str, destination: str) -> None:
 def move_without_overwriting(source: str, destination: str) -> None:
     """Move a file or a folder to 'destination'. Folders are merged into an existing one;
     a file the destination already has is kept, and the one in 'source' stays where it is."""
-    if os.path.isdir(source) and not os.path.islink(source) and os.path.isdir(destination):
+    if (
+        os.path.isdir(source)
+        and not os.path.islink(source)
+        and os.path.isdir(destination)
+        and not os.path.islink(destination)
+    ):
         for name in os.listdir(source):
             move_without_overwriting(os.path.join(source, name), os.path.join(destination, name))
         if not os.listdir(source):
