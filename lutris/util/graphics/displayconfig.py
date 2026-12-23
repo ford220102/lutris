@@ -385,7 +385,10 @@ class DisplayState:
 
     def load_state(self) -> tuple[Any, ...]:
         """Return current state from dbus interface"""
-        return self.interface.call_sync("GetCurrentState", None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()
+        state = self.interface.call_sync("GetCurrentState", None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()
+        if not isinstance(state, tuple) or len(state) != 4:
+            raise ValueError("Invalid Mutter GetCurrentState reply")
+        return state
 
     @property
     def serial(self) -> int:
@@ -451,7 +454,10 @@ class MutterDisplayConfig:
         self.current_state = DisplayState(self.interface)
 
     def _get_resources(self) -> tuple[Any, ...]:
-        return self.interface.call_sync("GetResources", None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()
+        resources = self.interface.call_sync("GetResources", None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None).unpack()
+        if not isinstance(resources, tuple) or len(resources) != 6:
+            raise ValueError("Invalid Mutter GetResources reply")
+        return resources
 
     @staticmethod
     def _build_apply_parameters(serial: int, method: int, display_configs: list[DisplayConfig]) -> GLib.Variant:

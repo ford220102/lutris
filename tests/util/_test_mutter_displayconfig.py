@@ -70,3 +70,12 @@ class TestMutterGioDisplay(unittest.TestCase):
         count = self.proxy.call_sync.call_count
         config.apply_monitors_config([])
         self.assertEqual(self.proxy.call_sync.call_count, count)
+
+    def test_bad_reply_is_rejected(self):
+        self.proxy.call_sync.side_effect = None
+        self.proxy.call_sync.return_value = GLib.Variant("(u)", (1,))
+        with self.assertRaisesRegex(ValueError, "GetResources"):
+            displayconfig.MutterDisplayConfig()
+        self.proxy.call_sync.side_effect = [self.resources, GLib.Variant("(u)", (1,))]
+        with self.assertRaisesRegex(ValueError, "GetCurrentState"):
+            displayconfig.MutterDisplayConfig()
