@@ -47,6 +47,16 @@ def is_display_x11() -> bool:
     return "x11" in type(display).__name__.casefold()
 
 
+def is_native_x11_session() -> bool:
+    """Only permit legacy display mutation on a genuinely native X11 session."""
+    if not is_display_x11():
+        return False
+    session_type = os.environ.get("XDG_SESSION_TYPE", "").casefold()
+    if session_type:
+        return session_type == "x11"
+    return not bool(os.environ.get("WAYLAND_DISPLAY"))
+
+
 class DisplayManager(abc.ABC):
     """Abstract interface implemented by the supported display backends:
     MutterDisplayManager (DBus, Wayland-aware) and LegacyDisplayManager (xrandr, X11).

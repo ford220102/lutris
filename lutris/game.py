@@ -34,6 +34,7 @@ from lutris.util.display import (
     enable_compositing,
     get_display_manager,
     is_display_x11,
+    is_native_x11_session,
 )
 from lutris.util.graphics.xrandr import turn_off_except
 from lutris.util.linux import LINUX_SYSTEM
@@ -733,6 +734,35 @@ class Game:
             return "humble"
         return store
 
+    def _apply_legacy_display_options(self):
+        self.original_outputs = None
+        self.resolution_changed = False
+        if not is_native_x11_session():
+            return
+
+        config = self.runner.system_config
+        display = config.get("display")
+        resolution = config.get("resolution")
+        change_display = bool(display and display != "off")
+        change_resolution = bool(resolution and resolution != "off")
+        if change_display or change_resolution or config.get("reset_desktop"):
+            self.original_outputs = get_display_manager().get_config()
+
+        if config.get("disable_compositor"):
+            self.set_desktop_compositing(False)
+        if change_display:
+            self.resolution_changed = self.restrict_to_display(display)
+        if change_resolution:
+            get_display_manager().set_resolution(resolution)
+            time.sleep(3)
+            self.resolution_changed = True
+
+    def _restore_legacy_display_options(self):
+        if not is_native_x11_session():
+            return
+        if (self.resolution_changed or self.runner.system_config.get("reset_desktop")) and self.original_outputs:
+            get_display_manager().set_resolution(self.original_outputs)
+
     @watch_game_errors(game_stop_result=False)
     def configure_game(self, launch_ui_delegate: "LaunchUIDelegate") -> bool:
         """Get the game ready to start, applying all the options.
@@ -767,23 +797,11 @@ class Game:
         if self.runner.system_config.get("use_us_layout") and is_display_x11():
             system.set_keyboard_layout("us")
 
-        # Display control
-        self.original_outputs = get_display_manager().get_config()
-
-        if self.runner.system_config.get("disable_compositor"):
-            self.set_desktop_compositing(False)
+        # Prevent stale X11-only preferences from altering a Wayland desktop.
+        self._apply_legacy_display_options()
 
         if self.runner.system_config.get("disable_screen_saver"):
             self.screen_saver_inhibitor_cookie = SCREEN_SAVER_INHIBITOR.inhibit(self.name)
-
-        if self.runner.system_config.get("display") != "off":
-            self.resolution_changed = self.restrict_to_display(self.runner.system_config.get("display") or "")
-
-        resolution: str = self.runner.system_config.get("resolution")
-        if resolution != "off":
-            get_display_manager().set_resolution(resolution)
-            time.sleep(3)
-            self.resolution_changed = True
 
         self.runner.finish_env(env, self)
 
@@ -1128,9 +1146,7 @@ class Game:
         if self.antimicro_thread:
             self.antimicro_thread.stop()
 
-        if self.resolution_changed or self.runner.system_config.get("reset_desktop"):
-            if self.original_outputs:
-                get_display_manager().set_resolution(self.original_outputs)
+        self._restore_legacy_display_options()
 
         if self.compositor_disabled:
             self.set_desktop_compositing(True)

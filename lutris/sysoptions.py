@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from lutris import runners
 from lutris.util import linux, system
-from lutris.util.display import get_display_manager, is_compositing_enabled, is_display_x11
+from lutris.util.display import get_display_manager, is_compositing_enabled, is_display_x11, is_native_x11_session
 from lutris.util.graphics.gpu import get_gpus
 from lutris.util.steam_runtime import Runtime, is_runtime_available
 
@@ -210,7 +210,7 @@ system_options: list[dict[str, Any]] = [  # pylint: disable=invalid-name
         "type": "bool",
         "label": _("Restore resolution on game exit"),
         "default": False,
-        "available": is_display_x11,
+        "available": is_native_x11_session,
         "advanced": True,
         "help": _(
             "Some games don't restore your screen resolution when \n"
@@ -225,7 +225,7 @@ system_options: list[dict[str, Any]] = [  # pylint: disable=invalid-name
         "type": "bool",
         "default": False,
         "advanced": True,
-        "available": is_display_x11,
+        "available": is_native_x11_session,
         "condition": is_compositing_enabled(),
         "help": _("Disable desktop effects while game is running, reducing stuttering and increasing performance"),
     },
@@ -260,7 +260,7 @@ system_options: list[dict[str, Any]] = [  # pylint: disable=invalid-name
         "label": _("Turn off monitors except"),
         "choices": get_output_choices,
         "default": "off",
-        "available": is_display_x11,
+        "available": is_native_x11_session,
         "advanced": True,
         "help": _(
             "Only keep the selected screen active while the game is "
@@ -275,7 +275,7 @@ system_options: list[dict[str, Any]] = [  # pylint: disable=invalid-name
         "type": "choice",
         "label": _("Switch resolution to"),
         "advanced": True,
-        "available": is_display_x11,
+        "available": is_native_x11_session,
         "choices": get_resolution_choices,
         "default": "off",
         "help": _("Switch to this screen resolution while the game is running."),
