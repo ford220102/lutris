@@ -844,7 +844,7 @@ class CommandsMixin:
         # game directory itself.
         install_path = self.target_path
         if command in ("update", "repair"):
-            install_path = self._find_gogdl_game_path(install_path)
+            install_path = self._find_gogdl_update_path(install_path, game_id, platform)
 
         os.makedirs(install_path, exist_ok=True)
 
@@ -961,6 +961,47 @@ class CommandsMixin:
         except Exception as ex:
             # Many games run without this, so it's not worth failing the install
             logger.exception("GOG game setup failed for %s: %s", game_id, ex)
+
+    def _find_gogdl_update_path(self, parent_path: str, game_id: str, platform: str) -> str:
+        """Resolve an installed product, never a directory chosen only by its name or position."""
+        if not game_id.isascii() or not game_id.isdigit():
+            raise ScriptingError(_("Invalid GOG product ID for an update or repair."))
+
+        info_name = f"goggame-{game_id}.info"
+
+        def matching_product(path: str) -> bool:
+            if os.path.islink(path) or not os.path.isdir(path):
+                return False
+            candidates = [os.path.join(path, info_name)]
+            if platform == "linux":
+                game_dir = os.path.join(path, "game")
+                if not os.path.islink(game_dir):
+                    candidates.append(os.path.join(game_dir, info_name))
+            return any(os.path.isfile(info) and not os.path.islink(info) for info in candidates)
+
+        # The configured path may already be the actual root. Do not descend into
+        # its content folders just because there is only one directory.
+        parent_path = os.path.realpath(parent_path)
+        if matching_product(parent_path):
+            return parent_path
+
+        if os.path.isdir(parent_path):
+            candidates = [
+                os.path.join(parent_path, entry)
+                for entry in os.listdir(parent_path)
+                if matching_product(os.path.join(parent_path, entry))
+            ]
+            if len(candidates) == 1:
+                return candidates[0]
+            if len(candidates) > 1:
+                raise ScriptingError(
+                    _("Multiple matching GOG game directories found. Select the installed game directory.")
+                )
+
+        # In particular, do not create an empty path and let gogdl update another
+        # game's files there. Native installs may require selecting the folder
+        # containing the matching game metadata before continuing.
+        raise ScriptingError(_("Could not identify the installed GOG product. Select its existing game directory."))
 
     def _find_gogdl_game_path(self, parent_path):
         """Find the actual game directory under parent_path after a gogdl download.

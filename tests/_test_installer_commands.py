@@ -303,6 +303,57 @@ class TestGogdlSetupPath(TestCase):
                 self.assertEqual(self.run_gogdl.call_args.kwargs["path"], self.game_dir)
                 self.post_install.assert_called_with(self.game_dir, "windows")
 
+    def test_update_keeps_actual_game_root_with_single_subdirectory(self):
+        self.interpreter.target_path = self.game_dir
+        os.makedirs(os.path.join(self.game_dir, "data"))
+        self.interpreter.gogdl_setup({"game_id": "1", "command": "update"})
+        self.assertEqual(self.run_gogdl.call_args.kwargs["path"], self.game_dir)
+
+    def test_update_chooses_matching_product_not_other_game(self):
+        other = os.path.join(self.tmp.name, "Other Game")
+        os.makedirs(other)
+        open(os.path.join(other, "goggame-2.info"), "w", encoding="utf-8").close()
+        # A nonmatching sibling appears first in the directory listing.
+        real_listdir = os.listdir
+        with patch("os.listdir", side_effect=lambda path: sorted(real_listdir(path))):
+            self.interpreter.gogdl_setup({"game_id": "1", "command": "update"})
+        self.assertEqual(self.run_gogdl.call_args.kwargs["path"], self.game_dir)
+
+    def test_linux_update_keeps_root_with_game_subfolder(self):
+        self.interpreter.target_path = self.game_dir
+        os.remove(os.path.join(self.game_dir, "goggame-1.info"))
+        game_data = os.path.join(self.game_dir, "game")
+        os.makedirs(game_data)
+        open(os.path.join(game_data, "goggame-1.info"), "w", encoding="utf-8").close()
+        self.interpreter.gogdl_setup({"game_id": "1", "command": "update", "platform": "linux"})
+        self.assertEqual(self.run_gogdl.call_args.kwargs["path"], self.game_dir)
+
+    def test_update_rejects_ambiguous_matching_subdirectories(self):
+        other = os.path.join(self.tmp.name, "Duplicate Game")
+        os.makedirs(other)
+        open(os.path.join(other, "goggame-1.info"), "w", encoding="utf-8").close()
+        with self.assertRaises(ScriptingError):
+            self.interpreter.gogdl_setup({"game_id": "1", "command": "update"})
+        self.run_gogdl.assert_not_called()
+
+    def test_update_does_not_create_directory_when_product_missing(self):
+        missing = os.path.join(self.tmp.name, "missing")
+        self.interpreter.target_path = missing
+        with self.assertRaises(ScriptingError):
+            self.interpreter.gogdl_setup({"game_id": "1", "command": "update"})
+        self.run_gogdl.assert_not_called()
+        self.assertFalse(os.path.exists(missing))
+
+    def test_update_ignores_symlink_to_other_directory(self):
+        outside = os.path.join(self.tmp.name, "outside")
+        os.makedirs(outside)
+        os.rename(os.path.join(self.game_dir, "goggame-1.info"), os.path.join(outside, "goggame-1.info"))
+        os.symlink(outside, os.path.join(self.game_dir, "link"))
+        self.interpreter.target_path = self.game_dir
+        with self.assertRaises(ScriptingError):
+            self.interpreter.gogdl_setup({"game_id": "1", "command": "update"})
+        self.run_gogdl.assert_not_called()
+
     def run_repair_or_update(self, command, nothing_to_do=False, broken_files=None):
         outcome = self.run_gogdl.return_value
         outcome.nothing_to_do = nothing_to_do
