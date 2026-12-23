@@ -40,6 +40,7 @@ from lutris.gui.config.edit_saved_search import SearchFiltersBox
 from lutris.gui.config.preferences_dialog import PreferencesDialog
 from lutris.gui.dialogs import ClientLoginDialog, ErrorDialog, QuestionDialog, get_error_handler, register_error_handler
 from lutris.gui.dialogs.delegates import DialogInstallUIDelegate, DialogLaunchUIDelegate
+from lutris.gui.dialogs.folder_game_import import FolderGameImportDialog
 from lutris.gui.dialogs.game_import import ImportGameDialog
 from lutris.gui.download_queue import DownloadQueue
 from lutris.gui.views.grid import GameGridView
@@ -372,9 +373,12 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
     def on_drag_drop(self, drop_target, value, x, y):
         """Handler for drop event (GTK 4 DropTarget "drop" signal)"""
         file_path = value.get_path()
-        if file_path:
-            dialog = ImportGameDialog([file_path], parent=self)
-            dialog.present()
+        if not file_path:
+            return False
+        if os.path.isdir(file_path):
+            FolderGameImportDialog(file_path, parent=self).present()
+        else:
+            ImportGameDialog([file_path], parent=self).present()
         return True
 
     def load_filters(self):
