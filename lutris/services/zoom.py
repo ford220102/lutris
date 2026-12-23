@@ -97,9 +97,6 @@ class ZoomService(OnlineService):
         except (AuthenticationError, UnauthorizedAccessError):
             logger.debug("User is not authenticated")
             return False
-        except HTTPError as ex:
-            logger.exception("Failed to query Zoom login status: %s", ex)
-            return False
 
         logger.debug("User is authenticated: %s", request)
         return True
