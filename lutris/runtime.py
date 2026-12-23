@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import os
+import tempfile
 import threading
 import time
 from gettext import gettext as _
@@ -373,6 +374,10 @@ class RuntimeComponentUpdater(ComponentUpdater):
         return True
 
 
+class RuntimeArchiveVerificationError(ValueError):
+    """An archive failed the pre-extraction integrity checks."""
+
+
 class RuntimeExtractedComponentUpdater(RuntimeComponentUpdater):
     """Component updater that downloads and extracts an archive."""
 
@@ -381,8 +386,14 @@ class RuntimeExtractedComponentUpdater(RuntimeComponentUpdater):
         self.url = remote_runtime_info["url"]
         self.downloader: SimpleDownloader | None = None
         self.complete_event = threading.Event()
+        self.update_error: Exception | None = None
+        self.cancelled = False
 
     def get_progress(self) -> ProgressInfo:
+        if self.update_error is not None:
+            return ProgressInfo.ended(_("Failed to update %s") % self.name)
+        if self.cancelled:
+            return ProgressInfo.ended(_("Cancelled update of %s") % self.name)
         progress_info = super().get_progress()
 
         if self.downloader and not progress_info.has_ended:
@@ -395,17 +406,62 @@ class RuntimeExtractedComponentUpdater(RuntimeComponentUpdater):
         """This is the path where the archive is downloaded, before being extracted."""
         return os.path.join(settings.RUNTIME_DIR, os.path.basename(self.url))
 
+    def _expected_archive_hashes(self) -> dict[str, str]:
+        checksums = {}
+        for algorithm, length in (("sha256", 64), ("sha512", 128)):
+            checksum = self.remote_runtime_info.get(algorithm)
+            if checksum is None:
+                continue
+            if (
+                not isinstance(checksum, str)
+                or len(checksum) != length
+                or any(char not in "0123456789abcdefABCDEF" for char in checksum)
+            ):
+                raise ValueError(f"Invalid runtime {algorithm} metadata")
+            checksums[algorithm] = checksum.lower()
+        return checksums
+
+    def _verify_archive(self, path: str, expected_hashes: dict[str, str]) -> None:
+        if not os.path.getsize(path):
+            raise RuntimeArchiveVerificationError("Runtime archive is empty")
+        for algorithm, expected_hash in expected_hashes.items():
+            actual_hash = system.get_file_checksum(path, algorithm)
+            if actual_hash != expected_hash:
+                raise RuntimeArchiveVerificationError(f"Runtime archive {algorithm} mismatch")
+
     def install_update(self, updater: RuntimeUpdater) -> None:
         self.state = ComponentUpdater.DOWNLOADING
         self.complete_event.clear()
+        self.update_error = None
+        self.cancelled = False
 
         archive_path = self.archive_path
-        self.downloader = SimpleDownloader(self.url, archive_path, overwrite=True)
-        self.downloader.start()
-        self.downloader.join()
-        self.downloader = None
-
-        AsyncCall(self._install, self._install_cb, archive_path)
+        try:
+            expected_hashes = self._expected_archive_hashes()
+            if not expected_hashes:
+                logger.debug("Runtime %s has no published checksum; integrity is not verified", self.name)
+            for attempt in range(2):
+                self.downloader = SimpleDownloader(self.url, archive_path, overwrite=True)
+                self.downloader.start()
+                if not self.downloader.join():
+                    self.cancelled = True
+                    self._complete()
+                    return
+                try:
+                    self._verify_archive(archive_path, expected_hashes)
+                    break
+                except RuntimeArchiveVerificationError:
+                    os.unlink(archive_path)
+                    if attempt == 1:
+                        raise
+                    logger.warning("Runtime %s archive verification failed; retrying once", self.name)
+            AsyncCall(self._install, self._install_cb, archive_path)
+        except Exception as error:
+            self.update_error = error
+            self._complete()
+            raise
+        finally:
+            self.downloader = None
 
     def join(self):
         self.complete_event.wait()
@@ -425,6 +481,9 @@ class RuntimeExtractedComponentUpdater(RuntimeComponentUpdater):
             if self.name in DLL_MANAGERS:
                 manager = DLL_MANAGERS[self.name]()
                 manager.fetch_versions()
+        except Exception as error:
+            self.update_error = error
+            raise
         finally:
             self._complete()
 
@@ -438,14 +497,8 @@ class RuntimeExtractedComponentUpdater(RuntimeComponentUpdater):
         Arguments:
             path: local path to the runtime archive, or None on download failure
         """
-        if not path:
-            return
-
-        stats = os.stat(path)
-        if not stats.st_size:
-            logger.error("Download failed: file %s is empty, Deleting file.", path)
-            os.unlink(path)
-            return
+        if not path or not os.path.getsize(path):
+            raise RuntimeArchiveVerificationError("Runtime archive is missing or empty")
         directory, _filename = os.path.split(path)
 
         # Determine the destination path
@@ -453,13 +506,43 @@ class RuntimeExtractedComponentUpdater(RuntimeComponentUpdater):
 
         if self.versioned:
             dest_path = os.path.join(dest_path, self.version)
-        else:
-            # Delete the existing runtime path
-            system.delete_folder(dest_path)
-        # Extract the runtime archive
-        self.state = ComponentUpdater.EXTRACTING
-        archive_path, _destination_path = extract_archive(path, dest_path, merge_single=True)
-        os.unlink(archive_path)
+
+        # Extract on the same filesystem without modifying the existing runtime.
+        parent = os.path.dirname(dest_path)
+        os.makedirs(parent, exist_ok=True)
+        if os.path.lexists(dest_path) and (os.path.islink(dest_path) or not os.path.isdir(dest_path)):
+            raise RuntimeArchiveVerificationError("Runtime destination is not a directory")
+        workspace = tempfile.mkdtemp(prefix=".runtime-update-", dir=parent)
+        staged = os.path.join(workspace, "new")
+        backup = os.path.join(workspace, "previous")
+        try:
+            self.state = ComponentUpdater.EXTRACTING
+            try:
+                archive_path, _destination_path = extract_archive(path, staged, merge_single=True)
+            except FileNotFoundError as error:
+                raise RuntimeArchiveVerificationError("Runtime archive did not produce extraction output") from error
+            if not os.path.isdir(staged) or not os.listdir(staged):
+                raise RuntimeArchiveVerificationError("Extracted runtime is empty")
+            if os.path.lexists(dest_path):
+                os.replace(dest_path, backup)
+            try:
+                os.replace(staged, dest_path)
+            except OSError:
+                if os.path.lexists(backup):
+                    os.replace(backup, dest_path)
+                raise
+            if os.path.lexists(backup):
+                system.delete_folder(backup)
+            try:
+                os.unlink(archive_path)
+            except OSError as error:
+                logger.warning("Cannot remove completed runtime archive: %s", error)
+        finally:
+            # If rollback itself failed, keep the old runtime for recovery.
+            if not os.path.lexists(backup):
+                system.delete_folder(workspace)
+            else:
+                logger.error("Previous runtime retained for recovery: %s", backup)
 
 
 class RuntimeFilesComponentUpdater(RuntimeComponentUpdater):
