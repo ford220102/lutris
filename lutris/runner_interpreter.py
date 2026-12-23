@@ -1,6 +1,7 @@
 """Transform runner parameters to data usable for runtime execution"""
 
 import os
+import re
 import shlex
 import stat
 
@@ -88,16 +89,43 @@ def get_launch_parameters(runner, gameplay_info):
 
     # Gamescope
     has_gamescope = system_config.get("gamescope") and system.can_find_executable("gamescope")
+    # Reserved per-launch values are also visible to pre-launch scripts.
+    env["LUTRIS_GAMESCOPE_ENABLED"] = "1" if has_gamescope else "0"
+    env["LUTRIS_GAMESCOPE_GAME_RES"] = ""
+    env["LUTRIS_GAMESCOPE_OUTPUT_RES"] = ""
     if has_gamescope:
         launch_arguments = get_gamescope_args(launch_arguments, system_config)
+        for key, name in (
+            ("gamescope_game_res", "LUTRIS_GAMESCOPE_GAME_RES"),
+            ("gamescope_output_res", "LUTRIS_GAMESCOPE_OUTPUT_RES"),
+        ):
+            resolution = parse_gamescope_resolution(system_config.get(key))
+            env[name] = "x".join(resolution) if resolution else "auto"
         if system_config.get("gamescope_hdr"):
             env["DXVK_HDR"] = "1"
 
     return launch_arguments, env
 
 
+def parse_gamescope_resolution(value):
+    """Return canonical width/height strings, or None for automatic resolution."""
+    if value is None or value == "" or (isinstance(value, str) and value.strip().casefold() == "auto"):
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Gamescope resolution must be WIDTHxHEIGHT or Auto")
+    match = re.fullmatch(r"([0-9]+)x([0-9]+)", value.strip().lower())
+    if not match:
+        raise ValueError("Gamescope resolution must be WIDTHxHEIGHT or Auto")
+    width, height = (int(part) for part in match.groups())
+    if not (0 < width <= 2147483647 and 0 < height <= 2147483647):
+        raise ValueError("Gamescope resolution dimensions must be positive integers")
+    return str(width), str(height)
+
+
 def get_gamescope_args(launch_arguments, system_config):
     """Insert gamescope at the start of the launch arguments"""
+    output_resolution = parse_gamescope_resolution(system_config.get("gamescope_output_res"))
+    game_resolution = parse_gamescope_resolution(system_config.get("gamescope_game_res"))
     launch_arguments.insert(0, "--")
     if system_config.get("gamescope_force_grab_cursor"):
         launch_arguments.insert(0, "--force-grab-cursor")
@@ -115,14 +143,14 @@ def get_gamescope_args(launch_arguments, system_config):
         gamescope_fps_limiter = system_config["gamescope_fps_limiter"]
         launch_arguments.insert(0, gamescope_fps_limiter)
         launch_arguments.insert(0, "-r")
-    if system_config.get("gamescope_output_res"):
-        output_width, output_height = system_config["gamescope_output_res"].lower().split("x")
+    if output_resolution:
+        output_width, output_height = output_resolution
         launch_arguments.insert(0, output_height)
         launch_arguments.insert(0, "-H")
         launch_arguments.insert(0, output_width)
         launch_arguments.insert(0, "-W")
-    if system_config.get("gamescope_game_res"):
-        game_width, game_height = system_config["gamescope_game_res"].lower().split("x")
+    if game_resolution:
+        game_width, game_height = game_resolution
         launch_arguments.insert(0, game_height)
         launch_arguments.insert(0, "-h")
         launch_arguments.insert(0, game_width)
