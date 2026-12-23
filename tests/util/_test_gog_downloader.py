@@ -973,12 +973,12 @@ class TestResumeStartMethod(TestCase):
 
         dl = GOGDownloader("https://cdn.gog.com/file.bin", dest, overwrite=True, num_workers=2)
 
-        # Patch AsyncCall so start() doesn't actually launch a thread
-        with patch("lutris.util.downloader.jobs.AsyncCall") as mock_async:
-            mock_thread = MagicMock()
-            mock_thread.stop_request = threading.Event()
-            mock_async.return_value = mock_thread
+        # The shared scheduler defers destination preparation to the worker.
+        # Let the real worker prepare the file, but omit the network transfer.
+        with patch.object(dl, "async_download"):
             dl.start()
+            dl.thread.join(timeout=3)
+            self.assertFalse(dl.thread.is_alive())
 
         # File should still exist
         self.assertTrue(os.path.isfile(dest))
@@ -993,11 +993,10 @@ class TestResumeStartMethod(TestCase):
 
         dl = GOGDownloader("https://cdn.gog.com/file.bin", dest, overwrite=True, num_workers=2)
 
-        with patch("lutris.util.downloader.jobs.AsyncCall") as mock_async:
-            mock_thread = MagicMock()
-            mock_thread.stop_request = threading.Event()
-            mock_async.return_value = mock_thread
+        with patch.object(dl, "async_download"):
             dl.start()
+            dl.thread.join(timeout=3)
+            self.assertFalse(dl.thread.is_alive())
 
         self.assertFalse(os.path.isfile(dest))
 

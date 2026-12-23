@@ -12,6 +12,7 @@ import requests
 
 from lutris import __version__
 from lutris.util import jobs
+from lutris.util.download_scheduler import DownloadScheduler
 from lutris.util.log import logger
 from lutris.util.suspend_inhibitor import SuspendInhibitor
 
@@ -33,6 +34,7 @@ SPEED_WINDOW_SECONDS = 5
 
 # This lets the screen turn off and lock on purpose, unlike the inhibitor for games.
 DOWNLOAD_SUSPEND_INHIBITOR = SuspendInhibitor("Downloading files")
+DOWNLOAD_SCHEDULER = DownloadScheduler()
 
 
 class TransferRateMeter:
@@ -177,6 +179,8 @@ class BaseDownloader(abc.ABC):
         self.chunk_size = chunk_size
         self.stop_request = None
         self.thread = None
+        self._destination_lock = threading.RLock()
+        self._destination_prepared: bool | None = None
 
         # Read these after a check_progress()
         self.state = self.INIT
@@ -213,20 +217,41 @@ class BaseDownloader(abc.ABC):
 
     def start(self):
         """Start the download on a background thread."""
-        logger.debug("⬇ %s", self._log_name)
-        self.state = self.DOWNLOADING
-        self.speed_meter.reset()
-        self._prepare_destination()
-        self.thread = jobs.AsyncCall(self._run_transfer, None)
-        self.stop_request = self.thread.stop_request
+        with self._destination_lock:
+            logger.debug("⬇ %s", self._log_name)
+            self.state = self.DOWNLOADING
+            self.speed_meter.reset()
+            # Set the stop event before the worker starts; cancellation may be
+            # requested even before it receives a scheduler slot.
+            stop = threading.Event()
+            self.stop_request = stop
+            self.progress_event.clear()
+            self._destination_prepared = False
+            self.thread = jobs.AsyncCall(self._run_transfer, None, stop)
+            self.thread.stop_request = stop
 
-    def _run_transfer(self) -> None:
+    def _run_transfer(self, stop: threading.Event) -> None:
         """Run the transfer on the background thread, keeping the computer awake.
 
         This wraps async_download() instead of being part of it, because subclasses override that
         method. The computer may suspend again however the transfer ends: done, failed or cancelled."""
-        with DOWNLOAD_SUSPEND_INHIBITOR.inhibit():
-            self.async_download()
+        try:
+            with DOWNLOAD_SCHEDULER.admit(self.url, stop) as admitted:
+                if not admitted:
+                    return
+                with self._destination_lock:
+                    if stop.is_set() or stop is not self.stop_request or self.state == self.CANCELLED:
+                        return
+                    self._prepare_destination()
+                    self._destination_prepared = True
+                with DOWNLOAD_SUSPEND_INHIBITOR.inhibit():
+                    self.async_download()
+        except Exception as error:  # noqa: BLE001
+            # Preparation used to run on the caller's thread. Report any
+            # failure through the same terminal state/event as transfer errors.
+            with self._destination_lock:
+                if stop is self.stop_request:
+                    self.on_download_failed(error)
 
     def reset(self):
         """Reset the state of the downloader"""
@@ -274,17 +299,23 @@ class BaseDownloader(abc.ABC):
     def cancel(self):
         """Request download stop and remove destination file."""
         logger.debug("❌ %s", self._log_name)
-        self.state = self.CANCELLED
-        try:
-            if self.stop_request:
-                self.stop_request.set()
-            self._release_resources()
-            # The user gave up on this download — drop any resumable state too.
-            self._discard_persistent_state()
-            if os.path.isfile(self.dest):
-                os.remove(self.dest)
-        finally:
-            self.progress_event.set()  # wake join(), even if cleanup failed
+        with self._destination_lock:
+            self.state = self.CANCELLED
+            try:
+                if self.stop_request:
+                    self.stop_request.set()
+                    DOWNLOAD_SCHEDULER.wake()
+                # A queued job has not opened or modified the destination.
+                # Cancelling it must not delete an existing file or sidecar.
+                if self._destination_prepared is False:
+                    return
+                self._release_resources()
+                # The user gave up on this download — drop any resumable state too.
+                self._discard_persistent_state()
+                if os.path.isfile(self.dest):
+                    os.remove(self.dest)
+            finally:
+                self.progress_event.set()  # wake join(), even if cleanup failed
 
     # ------------------------------------------------------------------
     # Transfer hooks — implemented by concrete downloaders
@@ -294,7 +325,7 @@ class BaseDownloader(abc.ABC):
     def _prepare_destination(self) -> None:
         """Prepare the destination before the transfer thread starts.
 
-        Called on the calling thread from start(). Subclasses set up whatever
+        Called on the worker after admission. Subclasses set up whatever
         the transfer needs (e.g. opening the output file)."""
 
     @abc.abstractmethod
