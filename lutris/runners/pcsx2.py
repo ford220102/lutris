@@ -4,7 +4,7 @@ from gettext import gettext as _
 from lutris.exceptions import MissingGameExecutableError
 
 # Lutris Modules
-from lutris.runners.runner import Runner
+from lutris.runners.runner import Runner, flatpak_preference_option
 from lutris.util import system
 
 
@@ -14,6 +14,7 @@ class pcsx2(Runner):
     platform_dict = Runner.to_platform_dict([_("Sony PlayStation 2")])
     runnable_alone = True
     runner_executable = "pcsx2/PCSX2"
+    supports_flatpak_preference = True
     flatpak_id = "net.pcsx2.PCSX2"
     game_options = [
         {
@@ -24,6 +25,7 @@ class pcsx2(Runner):
     ]
 
     runner_options = [
+        flatpak_preference_option(),
         {
             "option": "fullscreen",
             "type": "bool",

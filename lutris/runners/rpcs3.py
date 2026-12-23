@@ -4,7 +4,7 @@ from gettext import gettext as _
 from lutris.exceptions import MissingGameExecutableError
 
 # Lutris Modules
-from lutris.runners.runner import Runner
+from lutris.runners.runner import Runner, flatpak_preference_option
 from lutris.util import system
 
 
@@ -14,6 +14,7 @@ class rpcs3(Runner):
     platform_dict = Runner.to_platform_dict([_("Sony PlayStation 3")])
     runnable_alone = True
     runner_executable = "rpcs3/rpcs3"
+    supports_flatpak_preference = True
     flatpak_id = "net.rpcs3.RPCS3"
     game_options = [
         {
@@ -22,7 +23,10 @@ class rpcs3(Runner):
             "label": _("Path to EBOOT.BIN"),
         }
     ]
-    runner_options = [{"option": "nogui", "type": "bool", "label": _("No GUI"), "default": False}]
+    runner_options = [
+        flatpak_preference_option(),
+        {"option": "nogui", "type": "bool", "label": _("No GUI"), "default": False},
+    ]
 
     # RPCS3 currently uses an AppImage, no need for the runtime.
     system_options_override = [{"option": "disable_runtime", "default": True}]

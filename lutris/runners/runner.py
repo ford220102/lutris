@@ -49,6 +49,19 @@ LEGACY_BACKUP_SUFFIX = ".backup-"
 LEGACY_BACKUP_TIME_FORMAT = "%Y%m%d-%H%M%S"
 
 
+def flatpak_preference_option() -> RunnerOptionDict:
+    """Offer an environment-sensitive preference for compatible emulator runners."""
+    return {
+        "option": "prefer_flatpak",
+        "type": "bool",
+        "label": _("Prefer installed Flatpak version"),
+        "default": lambda: flatpak.is_sandboxed(),
+        "help": _(
+            "A valid custom executable takes precedence. If the preferred version is unavailable, use the other."
+        ),
+    }
+
+
 def kill_processes(sig: int, pids: Iterable[int]) -> None:
     """Sends a signal to a process list, logging errors without stopping."""
     for pid in pids:
@@ -75,7 +88,8 @@ class Runner:  # pylint: disable=too-many-public-methods
     entry_point_option = "main_file"
     download_url = None
     arch = None  # If the runner is only available for an architecture that isn't x86_64
-    flatpak_id = None
+    flatpak_id: str | None = None
+    supports_flatpak_preference = False
     runner_name: str = ""
     human_name = ""
     description = ""
@@ -314,6 +328,16 @@ class Runner:  # pylint: disable=too-many-public-methods
     def get_command(self) -> list[str]:
         """Returns the command line to run the runner itself; generally a game
         will be appended to this by play()."""
+        if self.supports_flatpak_preference and self.flatpak_id:
+            custom = self.runner_config.get("runner_executable")
+            if isinstance(custom, str) and os.path.isfile(custom) and system.path_exists(custom):
+                return [custom]
+            preferred = self.runner_config.get("prefer_flatpak")
+            if not isinstance(preferred, bool):
+                preferred = flatpak.is_sandboxed()
+            if preferred and flatpak.is_app_installed(self.flatpak_id):
+                return flatpak.get_run_command(self.flatpak_id)
+
         try:
             exe = self.get_executable()
             if not system.path_exists(exe):
