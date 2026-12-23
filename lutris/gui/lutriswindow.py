@@ -68,6 +68,19 @@ from lutris.util.system import update_desktop_icons
 from lutris.util.wine.wine import clear_wine_version_cache
 
 
+def normalize_media_zoom(value) -> int:
+    """Clamp and normalize persisted zoom values; invalid values default to 100%."""
+    try:
+        return max(50, min(200, round(float(value) / 10) * 10))
+    except (ValueError, TypeError, OverflowError):
+        return 100
+
+
+def scale_media_size(size, zoom):
+    factor = normalize_media_zoom(zoom) / 100
+    return tuple(max(1, round(dimension * factor)) for dimension in size)
+
+
 @Gtk.Template(filename=os.path.join(datapath.get(), "ui", "lutris-window.ui"))
 class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallUIDelegate):  # type:ignore[misc]
     """Handler class for main window signals."""
@@ -89,6 +102,7 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
     viewoptions_menubutton: Gtk.MenuButton = Gtk.Template.Child()
     mainoptions_menubutton: Gtk.MenuButton = Gtk.Template.Child()
     zoom_adjustment: Gtk.Adjustment = Gtk.Template.Child()
+    media_type_dropdown: Gtk.DropDown = Gtk.Template.Child()
     blank_overlay: Gtk.Box = Gtk.Template.Child()
     viewtype_icon: Gtk.Image = Gtk.Template.Child()
     download_revealer: Gtk.Revealer = Gtk.Template.Child()
@@ -117,6 +131,7 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
         self.maximized = settings.read_setting("maximized") == "True"
         self.service = None
         self.search_timer_task = COMPLETED_IDLE_TASK
+        self.media_zoom_timer_task = COMPLETED_IDLE_TASK
         self.filters = self.load_filters()
         self.game_search = None
         self.set_service(self.filters.get("service"))
@@ -350,7 +365,10 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
 
     @property
     def service_media(self):
-        return self.get_service_media(self.load_icon_type())
+        media = self.get_service_media(self.load_icon_type())
+        # Only resize this view's media instance; never mutate the service class.
+        media.size = scale_media_size(media.size, self.load_media_zoom())
+        return media
 
     @property
     def selected_category(self):
@@ -921,35 +939,67 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
         games_count = len(games)
         return ngettext("Search %d game", "Search %d games", games_count) % games_count
 
+    def _media_zoom_key(self):
+        key = "media_zoom_%sview" % self.current_view_type
+        if self.service and self.service.id != "lutris":
+            key += "_%s" % self.service.id
+        return key
+
+    def load_media_zoom(self):
+        return normalize_media_zoom(settings.read_setting(self._media_zoom_key(), default="100"))
+
     def _bind_zoom_adjustment(self):
-        """Bind the zoom slider to the supported banner sizes"""
+        """Bind the image selector and independent zoom without duplicating handlers."""
+        zoom_handler = getattr(self, "_media_zoom_handler", None)
+        if zoom_handler is not None:
+            self.zoom_adjustment.disconnect(zoom_handler)
+        type_handler = getattr(self, "_media_type_handler", None)
+        if type_handler is not None:
+            self.media_type_dropdown.disconnect(type_handler)
+
         service = self.service if self.service else LutrisService
+        self._media_types = list(service.medias)
         icon_type = self.load_icon_type()
-        self.zoom_adjustment.set_lower(0)
-        self.zoom_adjustment.set_upper(len(service.medias) - 1)
-
-        if icon_type not in service.medias:
+        if icon_type not in self._media_types:
             icon_type = service.default_format
+        labels = {
+            "icon": _("Icon"),
+            "banner": _("Banner"),
+            "coverart_med": _("Cover (medium)"),
+            "coverart_big": _("Cover (large)"),
+        }
+        self.media_type_dropdown.set_model(
+            Gtk.StringList.new([labels.get(key, key.replace("_", " ").title()) for key in self._media_types])
+        )
+        self.media_type_dropdown.set_sensitive(bool(self._media_types))
+        if self._media_types:
+            self.media_type_dropdown.set_selected(
+                self._media_types.index(icon_type) if icon_type in self._media_types else 0
+            )
 
-        try:
-            value = list(service.medias.keys()).index(icon_type)
-        except ValueError:
-            value = 0
+        self.zoom_adjustment.set_lower(50)
+        self.zoom_adjustment.set_upper(200)
+        self.zoom_adjustment.set_step_increment(10)
+        self.zoom_adjustment.props.value = self.load_media_zoom()
+        self._media_zoom_handler = self.zoom_adjustment.connect("value-changed", self.on_zoom_changed)
+        self._media_type_handler = self.media_type_dropdown.connect("notify::selected", self.on_media_type_changed)
 
-        self.zoom_adjustment.props.value = value
-        self.zoom_adjustment.connect("value-changed", self.on_zoom_changed)
+    def on_media_type_changed(self, dropdown, _property):
+        index = dropdown.get_selected()
+        if 0 <= index < len(self._media_types):
+            icon_type = self._media_types[index]
+            if icon_type != self.icon_type:
+                self.save_icon_type(icon_type)
 
     def on_zoom_changed(self, adjustment):
-        """Handler for zoom modification"""
-        media_index = round(adjustment.props.value)
-        adjustment.props.value = media_index
-        service = self.service if self.service else LutrisService
-        media_services = list(service.medias.keys())
-        if len(media_services) <= media_index:
-            media_index = media_services.index(service.default_format)
-        icon_type = media_services[media_index]
-        if icon_type != self.icon_type:
-            GLib.idle_add(self.save_icon_type, icon_type)
+        """Persist only the zoom, leaving selected artwork and its cache paths unchanged."""
+        zoom = normalize_media_zoom(adjustment.props.value)
+        if zoom == self.load_media_zoom():
+            return
+        settings.write_setting(self._media_zoom_key(), str(zoom))
+        # Avoid rebuilding the entire store for every intermediate slider step.
+        self.media_zoom_timer_task.unschedule()
+        self.media_zoom_timer_task = schedule_at_idle(self.update_store, delay_seconds=0.15)
 
     def show_label(self, message):
         """Display a label in the middle of the UI"""
@@ -1048,6 +1098,7 @@ class LutrisWindow(Gtk.ApplicationWindow, DialogLaunchUIDelegate, DialogInstallU
             setting_key += "_%s" % self.service.id
         settings.write_setting(setting_key, self.icon_type)
         self.redraw_view()
+        self._bind_zoom_adjustment()
 
     def redraw_view(self):
         """Completely reconstruct the main view"""
