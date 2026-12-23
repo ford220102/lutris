@@ -37,6 +37,28 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
 
+      - name: Validate PPA configuration
+        shell: bash
+        env:
+          PPA_URI: ${{ inputs.PPA_URI }}
+          PPA_GPG_PRIVATE_KEY: ${{ secrets.PPA_GPG_PRIVATE_KEY }}
+          PPA_GPG_PASSPHRASE: ${{ secrets.PPA_GPG_PASSPHRASE }}
+        run: |
+          invalid=0
+          if [[ ! "$PPA_URI" =~ ^ppa:[[:alnum:]][[:alnum:].+_-]*/[[:alnum:]][[:alnum:].+_-]*$ ]]; then
+            echo "::error::Set the PPA destination to ppa:owner/archive in the repository variables."
+            invalid=1
+          fi
+          if [[ -z "$PPA_GPG_PRIVATE_KEY" ]]; then
+            echo "::error::Set the PPA_GPG_PRIVATE_KEY repository secret."
+            invalid=1
+          fi
+          if [[ -z "$PPA_GPG_PASSPHRASE" ]]; then
+            echo "::error::Set the PPA_GPG_PASSPHRASE repository secret."
+            invalid=1
+          fi
+          exit "$invalid"
+
       - name: Checkout the repository
         uses: actions/checkout@v3
 
@@ -64,5 +86,7 @@ jobs:
 
       # Pushes the build to the PPA_URI.
       - name: Publish to PPA
+        env:
+          PPA_URI: ${{ inputs.PPA_URI }}
         run: |
-          dput ${{ inputs.PPA_URI }} ../*.changes
+          dput "$PPA_URI" ../*.changes
