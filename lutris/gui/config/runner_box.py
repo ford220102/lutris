@@ -4,7 +4,7 @@ from gi.repository import GObject, Gtk
 
 from lutris import runners
 from lutris.gui.config.runner import RunnerConfigDialog
-from lutris.gui.dialogs import QuestionDialog
+from lutris.gui.dialogs import ErrorDialog, QuestionDialog
 from lutris.gui.dialogs.runner_install import RunnerInstallDialog
 from lutris.gui.widgets.utils import get_runtime_icon_image
 from lutris.util.log import logger
@@ -151,7 +151,10 @@ class RunnerBox(Gtk.Box):
             def on_runner_uninstalled():
                 self.emit("runner-removed")
 
-            self.runner.uninstall(on_runner_uninstalled)
+            try:
+                self.runner.uninstall(on_runner_uninstalled)
+            except RuntimeError as ex:
+                ErrorDialog(str(ex), parent=self.get_root())
 
     def on_suppress_clicked(self, widget):
         dialog = QuestionDialog(

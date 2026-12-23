@@ -220,9 +220,9 @@ class Runner:  # pylint: disable=too-many-public-methods
         runners must keep user files elsewhere."""
         return {}
 
-    def migrate_legacy_user_files(self) -> None:
-        """Move the user files older versions of Lutris kept in the runner directory to
-        where they belong now; see get_legacy_user_files()."""
+    def migrate_legacy_user_files(self) -> bool:
+        """Move known legacy user files; return False if any could not be moved."""
+        complete = True
         for name, destination in self.get_legacy_user_files().items():
             source = os.path.join(self.directory, name)
             if not os.path.lexists(source):
@@ -232,6 +232,11 @@ class Runner:  # pylint: disable=too-many-public-methods
                 system.move_without_overwriting(source, destination)
             except OSError as ex:
                 logger.error("Failed to move %s to %s: %s", source, destination, ex)
+                complete = False
+            if os.path.lexists(source):
+                logger.warning("Legacy user files remain at %s; preserving them", source)
+                complete = False
+        return complete
 
     def has_legacy_install(self) -> bool:
         """True if a build is installed straight into the runners directory, as was
@@ -913,7 +918,9 @@ class Runner:  # pylint: disable=too-many-public-methods
         next to the runner directory as a backup, or sent to the trash.
 
         Returns the path of the backup, if one was made."""
-        self.migrate_legacy_user_files()
+        if not self.migrate_legacy_user_files():
+            # A conflict or failed move must never be treated as permission to trash a save.
+            backup = True
         legacy_names = (
             [name for name in os.listdir(self.directory) if name not in self.get_installed_versions()]
             if os.path.isdir(self.directory)
@@ -1030,7 +1037,10 @@ class Runner:  # pylint: disable=too-many-public-methods
     def uninstall(self, uninstall_callback: Callable[[], None] | None = None) -> None:
         runner_path = self.directory
         if os.path.isdir(runner_path):
-            self.migrate_legacy_user_files()
+            if not self.migrate_legacy_user_files():
+                raise RuntimeError(
+                    _("Uninstall stopped because some user files could not be moved. Resolve the file conflicts first.")
+                )
             for build_dir in self.get_build_dirs():
                 self.log_files_changed_since_install(build_dir)
             system.remove_folder(runner_path, completion_function=uninstall_callback)

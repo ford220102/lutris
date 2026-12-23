@@ -265,6 +265,46 @@ class TestRunnerVersions(TestCase):
         self.assertTrue(os.path.isfile(migrated_file))
         self.assertFalse(os.path.exists(os.path.join(self.runner_path, USER_FILE)))
 
+    def make_conflicting_legacy_save(self):
+        self.make_legacy_install()
+        destination = self.use_user_files_dir()
+        os.makedirs(os.path.dirname(destination))
+        with open(destination, "w", encoding="utf-8") as file:
+            file.write("newer-save")
+        return destination
+
+    def test_conflicting_save_is_not_trashed_on_uninstall(self):
+        destination = self.make_conflicting_legacy_save()
+        with (
+            patch("lutris.runners.runner.system.remove_folder") as trash,
+            self.assertRaises(RuntimeError),
+        ):
+            self.runner.uninstall()
+        with open(destination, encoding="utf-8") as file:
+            self.assertEqual(file.read(), "newer-save")
+        self.assertTrue(os.path.isfile(os.path.join(self.runner_path, USER_FILE)))
+        trash.assert_not_called()
+
+    def test_conflicting_save_is_kept_in_backup_on_update(self):
+        self.make_conflicting_legacy_save()
+        with patch("lutris.runners.runner.system.remove_folder") as trash:
+            backup = self.runner.retire_legacy_install(backup=False)
+        trash.assert_not_called()
+        self.assertIsNotNone(backup)
+        self.assertTrue(os.path.isfile(os.path.join(backup, USER_FILE)))
+
+    def test_move_failure_aborts_uninstall(self):
+        self.make_legacy_install()
+        self.use_user_files_dir()
+        with (
+            patch("lutris.runners.runner.system.move_without_overwriting", side_effect=OSError("test failure")),
+            patch("lutris.runners.runner.system.remove_folder") as trash,
+            self.assertRaises(RuntimeError),
+        ):
+            self.runner.uninstall()
+        trash.assert_not_called()
+        self.assertTrue(os.path.isfile(os.path.join(self.runner_path, USER_FILE)))
+
     def test_files_changed_since_install_are_found(self):
         """Builds are deleted on updates and uninstalls, so runners mustn't keep files in them."""
         self.default_version_info = get_version_info(NEW_VERSION)
