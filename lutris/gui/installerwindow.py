@@ -431,6 +431,39 @@ class InstallerWindow(ModelessDialog, DialogInstallUIDelegate, ScriptInterpreter
             callback,
         )
 
+    def begin_text_page(self, text, require_acceptance, callback):
+        GLib.idle_add(self.load_text_page, text, require_acceptance, callback)
+
+    def load_text_page(self, text, require_acceptance, callback):
+        def present_text_page():
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+            view.get_buffer().set_text(text)
+            scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view)
+            box.append(scroll)
+            check = Gtk.CheckButton(label=_("I acknowledge and accept this text"))
+            if require_acceptance:
+                box.append(check)
+                check.connect("toggled", lambda button: self.continue_button.set_sensitive(button.get_active()))
+
+            def on_continue(_button):
+                accepted = check.get_active() if require_acceptance else True
+                if not accepted:
+                    return
+                self.continue_button.set_sensitive(False)
+                try:
+                    callback(accepted)
+                    self.stack.restore_current_page(previous_page)
+                except Exception as error:
+                    self.load_error_page(error)
+
+            self.stack.present_replacement_page("installer_text", box)
+            self.display_continue_button(on_continue)
+            self.continue_button.set_sensitive(not require_acceptance)
+
+        previous_page = self.stack.save_current_page()
+        self.stack.jump_to_page(present_text_page)
+
     def begin_input_menu(self, alias, options, preselect, callback):
         GLib.idle_add(self.load_input_menu_page, alias, options, preselect, callback)
 
