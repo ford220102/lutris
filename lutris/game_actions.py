@@ -3,7 +3,9 @@
 # Standard Library
 # pylint: disable=too-many-public-methods
 import os
+import re
 from collections.abc import Callable
+from copy import deepcopy
 from gettext import gettext as _
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -41,9 +43,7 @@ if TYPE_CHECKING:
 
 
 def nuke_home_paths(data):
-    from re import compile
-
-    home_re = compile(r"^(/home/([^/]+))(/.*)$")
+    home_re = re.compile(r"^(/home/([^/]+))(/.*)$")
 
     def repl_p(path):
         if isinstance(path, str) and (match := home_re.match(path)):
@@ -67,10 +67,9 @@ def nuke_home_paths(data):
                 if k in system_d:
                     system_d[k] = repl_p(system_d[k])
             # env
-            if "env" in system_d and isinstance(system_d["env"], dict):
-                env_d = system_d["env"]
-                for k, v in env_d.items():
-                    env_d[k] = repl_p(v)
+            # Shared exports must not carry environment values, which may contain secrets.
+            # A user can add required non-secret values after reviewing the export.
+            system_d.pop("env", None)
         # check in wine key
         wine_d = d.get("wine")
         if isinstance(wine_d, dict) and "custom_wine_path" in wine_d:
@@ -80,7 +79,7 @@ def nuke_home_paths(data):
             d["script"] = keys_targeted(d["script"])
         return d
 
-    return keys_targeted(data)
+    return keys_targeted(deepcopy(data))
 
 
 class GameActions:
@@ -561,7 +560,7 @@ class SingleGameActions(GameActions):
             if _wine := _config.get("wine"):
                 _config["script"]["wine"] = _wine
                 # avoid to crash `version: system`
-                _config["script"]["wine"].pop("version")
+                _config["script"]["wine"].pop("version", None)
         _config = nuke_home_paths(_config)
         # print(f"-->CONFIG: {_config}")
         save_yaml_as(_config, f"{config_id}.yml")

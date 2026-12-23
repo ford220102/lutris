@@ -4,10 +4,10 @@ import os
 from typing import Any
 
 import yaml
-
 from gi.repository import Gtk
 from yaml.parser import ParserError
 from yaml.scanner import ScannerError
+
 from lutris.util.log import logger
 from lutris.util.system import path_exists
 
