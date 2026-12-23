@@ -135,24 +135,19 @@ class GOGService(OnlineService):
             return False
         try:
             user_data = self.get_user_data()
-        except AuthenticationError:
-            return False
-        except UnauthorizedAccessError:
-            logger.warning("GOG token is invalid")
-            return False
-        except HTTPError as ex:
-            logger.exception("Failed to query user data: %s", ex)
-            return False
-        return bool(user_data and "username" in user_data)
+        except (AuthenticationError, UnauthorizedAccessError) as ex:
+            raise AuthTokenExpiredError("GOG token expired, please log in again") from ex
+        if not isinstance(user_data, dict) or not user_data.get("username"):
+            raise ValueError("Invalid GOG profile response")
+        return True
 
     def load(self) -> list[GOGGame]:
         """Load the user game library from the GOG API"""
         if not self.is_connected():
-            logger.error("User not connected to GOG")
-            return []
+            raise AuthTokenExpiredError("User not connected to GOG")
         try:
             games = [GOGGame.new_from_gog_game(game) for game in self.get_library()]
-        except AuthenticationError as ex:
+        except (AuthenticationError, UnauthorizedAccessError) as ex:
             logger.warning("GOG session expired during library load")
             raise AuthTokenExpiredError("GOG token expired, please log in again") from ex
         for game in games:
@@ -174,7 +169,6 @@ class GOGService(OnlineService):
             response_params = dict(parse_qsl(parsed_url.query))
             if "code" not in response_params:
                 logger.error("code not received from GOG")
-                logger.error(response_params)
                 return
             extra_params = {
                 "code": response_params["code"],
@@ -192,17 +186,17 @@ class GOGService(OnlineService):
         try:
             request.get()
         except HTTPError as http_error:
-            # Only a rejection from GOG means the credentials are bad; if we could not
-            # reach GOG at all (no code) or it is failing (5xx), the token may still be fine.
-            if not http_error.code or http_error.code >= 500:
+            # Rate limits, timeouts and server errors do not invalidate a refresh token.
+            if http_error.code not in (400, 401):
                 raise
             logger.exception("Failed to get GOG token; clearing existing credentials")
             self.logout()
             return
 
         token = request.json
-        with open(self.token_path, "w", encoding="utf-8") as token_file:
-            token_file.write(json.dumps(token))
+        if not isinstance(token, dict) or not token.get("access_token") or not token.get("refresh_token"):
+            raise ValueError("Invalid GOG token response")
+        self._save_token(self.token_path, token)
         if not refresh_token:
             SERVICE_LOGIN.fire(self)
 

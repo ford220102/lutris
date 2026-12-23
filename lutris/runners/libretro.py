@@ -291,14 +291,13 @@ class libretro(Runner):
     def get_version(self, use_default=True):
         return self.game_config["core"]
 
-    def check_installed(self, core=None, **kwargs) -> bool:
+    def has_required_components(self, core=None, **kwargs) -> bool:
         core = core or kwargs.get("version")
         if not core and self.has_explicit_config and self.game_config.get("core"):
             core = self.game_config["core"]
         if not core or self.runner_config.get("runner_executable"):
-            return super().check_installed(**kwargs)
-        is_core_installed = system.path_exists(self.get_core_path(core))
-        return super().check_installed(**kwargs) and is_core_installed
+            return True
+        return system.path_exists(self.get_core_path(core))
 
     def is_installed_for(self, interpreter):
         core = interpreter.installer.script["game"].get("core")

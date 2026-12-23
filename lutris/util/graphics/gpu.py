@@ -197,7 +197,7 @@ class GPU:
     def get_vulkaninfo(self) -> dict[str, dict[str, str]]:
         """Runs vulkaninfo to find the GPU name; returns an empty dict if vulkaninfo fails."""
         vulkaninfo_output_raw = read_vulkaninfo_summary()
-        if vulkaninfo_output_raw == "" and self.icd_files:
+        if not vulkaninfo_output_raw and self.icd_files:
             vulkaninfo_output_raw = read_vulkaninfo_summary(self.icd_files)
 
         vulkaninfo_output = vulkaninfo_output_raw.split("\n") if vulkaninfo_output_raw else []

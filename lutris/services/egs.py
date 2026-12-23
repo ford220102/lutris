@@ -193,6 +193,10 @@ class EpicGamesStoreService(OnlineService):
                 logger.exception("Unable to load token file '%s': %s", self.token_path, ex)
 
     @property
+    def credential_files(self) -> list[str]:
+        return [self.cookies_path, self.token_path]
+
+    @property
     def http_basic_auth(self) -> requests.auth.HTTPBasicAuth:
         return self._http_basic_auth
 
@@ -204,7 +208,6 @@ class EpicGamesStoreService(OnlineService):
         to a page containing a Session ID which we can use to finish the authentication.
         Store session ID and exchange token to auth file"""
         logger.debug("Login to EGS successful")
-        logger.debug(content)
         content_json = json.loads(content.decode())
         session_id = content_json.get("authorizationCode")
         if not session_id:
@@ -214,30 +217,21 @@ class EpicGamesStoreService(OnlineService):
         SERVICE_LOGIN.fire(self)
 
     def resume_session(self) -> dict[str, Any]:
-        self.session.headers["Authorization"] = f"bearer {self.session_data['access_token']}"
-        response = self.session.get(f"{self.oauth_url}/account/api/oauth/verify")
-        if response.status_code >= 500:
-            response.raise_for_status()
+        for attempt in range(2):
+            if self.session_data.get("access_token"):
+                self.session.headers["Authorization"] = f"bearer {self.session_data['access_token']}"
+                response = self.session.get(f"{self.oauth_url}/account/api/oauth/verify")
+                if response.status_code != 401:
+                    response.raise_for_status()
+                    content = response.json()
+                    if not isinstance(content, dict) or not content or "errorMessage" in content:
+                        raise ValueError("Invalid EGS verification response")
+                    return content
 
-        response_content = response.json()
-        if "errorMessage" not in response_content:
-            return response_content
-
-        # Access token expired; try to refresh using the stored refresh_token.
-        if "refresh_token" in self.session_data:
-            logger.info("EGS access token expired; attempting token refresh.")
+            if attempt or not self.session_data.get("refresh_token"):
+                break
             self.start_session()
-            # Retry the verification with the new access token
-            self.session.headers["Authorization"] = f"bearer {self.session_data['access_token']}"
-            response = self.session.get(f"{self.oauth_url}/account/api/oauth/verify")
-            if response.status_code >= 500:
-                response.raise_for_status()
-            response_content = response.json()
-            if "errorMessage" in response_content:
-                raise RuntimeError(response_content)
-            return response_content
-
-        raise RuntimeError(response_content)
+        raise AuthTokenExpiredError("EGS token expired")
 
     def start_session(
         self,
@@ -264,14 +258,15 @@ class EpicGamesStoreService(OnlineService):
             data=params,
             auth=self.http_basic_auth,
         )
-        if response.status_code >= 500:
-            response.raise_for_status()
-
+        if response.status_code == 400 and params["grant_type"] == "refresh_token":
+            error = response.json()
+            if isinstance(error, dict) and error.get("error") == "invalid_grant":
+                raise AuthTokenExpiredError("EGS refresh token expired")
+        response.raise_for_status()
         response_content = response.json()
-        if "error" in response_content:
-            raise RuntimeError(response_content)
-        with open(self.token_path, "w", encoding="utf-8") as auth_file:
-            auth_file.write(json.dumps(response_content, indent=2))
+        if not isinstance(response_content, dict) or not response_content.get("access_token"):
+            raise ValueError("Invalid EGS token response")
+        self._save_token(self.token_path, response_content)
         self.session_data = response_content
 
     def get_game_details(self, asset: dict[str, Any]) -> dict[str, Any]:
@@ -322,9 +317,10 @@ class EpicGamesStoreService(OnlineService):
                     "locale": "en",
                 },  # type: ignore[arg-type]
             )
-            if response.status_code >= 500:
-                response.raise_for_status()
+            response.raise_for_status()
             response_data = response.json()
+            if not isinstance(response_data, dict) or "errorCode" in response_data or "errorMessage" in response_data:
+                raise ValueError("Invalid EGS catalog response")
             for item_id in item_ids:
                 details = response_data.get(item_id)
                 if details:
@@ -355,19 +351,24 @@ class EpicGamesStoreService(OnlineService):
         self.resume_session()
         response = self.session.get(f"{self.library_url}/library/api/public/items", params={"includeMetadata": "true"})
         response.raise_for_status()
-        res_data = response.json()
-        records: list[dict[str, Any]] = res_data["records"]
-        cursor = res_data["responseMetadata"].get("nextCursor")
-
-        while cursor:
+        records: list[dict[str, Any]] = []
+        seen_cursors: set[str] = set()
+        while True:
+            res_data = response.json()
+            if not isinstance(res_data["records"], list):
+                raise ValueError("Invalid EGS library records")
+            records.extend(res_data["records"])
+            cursor = res_data["responseMetadata"].get("nextCursor")
+            if not cursor:
+                break
+            if not isinstance(cursor, str) or cursor in seen_cursors:
+                raise ValueError("Invalid or repeated EGS library cursor")
+            seen_cursors.add(cursor)
             response = self.session.get(
                 f"{self.library_url}/library/api/public/items",
                 params={"includeMetadata": "true", "cursor": cursor},
             )
             response.raise_for_status()
-            res_data = response.json()
-            records.extend(res_data["records"])
-            cursor = res_data["responseMetadata"].get("nextCursor")
 
         # Filter out ue namespace records first
         non_ue_records = [r for r in records if r.get("namespace") != "ue"]
@@ -406,22 +407,16 @@ class EpicGamesStoreService(OnlineService):
         """Load the list of games"""
         try:
             library = self.get_library()
-        except Exception as ex:
-            logger.warning("EGS Token expired")
-            raise AuthTokenExpiredError("EGS Token expired") from ex
+        except requests.HTTPError as ex:
+            if ex.response is not None and ex.response.status_code == 401:
+                raise AuthTokenExpiredError("EGS token expired") from ex
+            raise
         egs_games = []
         for game in library:
-            try:
-                # Subscriptions turn up as 'games' that have no 'appName'; these
-                # are not really games, so we skip them.
-                if "appName" in game:
-                    egs_game = EGSGame.new_from_api(game)
-                else:
-                    continue
-            except Exception as ex:
-                logger.exception("Unable to interpret EGS game: %s", ex)
-                logger.info("EGS game skipped: %s", game)
+            # Subscriptions lack an appName. Malformed games must abort the refresh.
+            if "appName" not in game:
                 continue
+            egs_game = EGSGame.new_from_api(game)
             egs_game.save()
             egs_games.append(egs_game)
         return egs_games
@@ -468,21 +463,18 @@ class EpicGamesStoreService(OnlineService):
             logger.error("EGS is not installed in Lutris")
             return
 
-        egs_directory = egs_game.get("directory", "")
-        if not egs_directory:
+        egs_directory = egs_game.get("directory")
+        if not isinstance(egs_directory, str) or not egs_directory:
             logger.error("EGS install has no directory; cannot scan for games.")
             return
 
-        # Find the Wine prefix root: look for "drive_c" in the path
-        assert isinstance(egs_directory, str)
-        drive_c_index = egs_directory.find("drive_c")
-        if drive_c_index == -1:
-            logger.error(
-                "Could not determine Wine prefix from EGS directory '%s' (expected 'drive_c' in path).",
-                egs_directory,
-            )
-            return
-        egs_prefix = egs_directory[:drive_c_index].rstrip("/\\")
+        # The install directory can be the prefix itself or a path within drive_c.
+        # Match a whole path component, not a substring of a directory name.
+        egs_prefix = os.path.abspath(os.path.expanduser(egs_directory))
+        if not system.path_exists(os.path.join(egs_prefix, "drive_c")):
+            parts = egs_prefix.split(os.sep)
+            if "drive_c" in parts:
+                egs_prefix = os.sep.join(parts[: parts.index("drive_c")]) or os.sep
         logger.info("EGS detected in %s", egs_prefix)
         if not system.path_exists(os.path.join(egs_prefix, "drive_c")):
             logger.error("Invalid install of EGS at %s", egs_prefix)

@@ -106,7 +106,7 @@ class SteamService(BaseService):
                 )
             )
         for steam_game in steam_games:
-            if steam_game["appid"] in self.excluded_appids:
+            if str(steam_game["appid"]) in self.excluded_appids:
                 continue
             game = self.game_class.new_from_steam_game(steam_game)
             game.save()
@@ -118,9 +118,11 @@ class SteamService(BaseService):
 
         if service_game:
             # Copy playtimes from Steam's data
+            steam_game_playtime = json.loads(service_game["details"]).get("playtime_forever")
+            if not isinstance(steam_game_playtime, (int, float)):
+                return
+            playtime = steam_game_playtime / 60
             for game in get_games(filters={"service": self.id, "service_id": service_game["appid"]}):
-                steam_game_playtime = json.loads(service_game["details"]).get("playtime_forever")
-                playtime = steam_game_playtime / 60
                 sql.db_update(settings.DB_PATH, "games", {"playtime": playtime}, conditions={"id": game["id"]})
 
     def get_installer_files(self, installer, _installer_file_id):

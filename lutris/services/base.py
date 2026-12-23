@@ -1,9 +1,11 @@
 """Generic service utilities"""
 
+import json
 import os
 import shutil
 from gettext import gettext as _
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from gi.repository import Gio
@@ -468,6 +470,17 @@ class OnlineService(BaseService):
     login_window_height = 500
     login_user_agent = settings.DEFAULT_USER_AGENT
     redirect_uris = NotImplemented
+
+    @staticmethod
+    def _save_token(path: str, token: dict[str, Any]) -> None:
+        """Replace credentials only after the complete JSON file was written and closed."""
+        temp = NamedTemporaryFile(mode="w", encoding="utf-8", dir=Path(path).parent, delete=False)
+        try:
+            with temp:
+                json.dump(token, temp)
+            os.replace(temp.name, path)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
 
     def is_login_complete(self, url):
         """Check if the given URL indicates that login is complete.
