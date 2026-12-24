@@ -24,6 +24,11 @@ APP_STATE_FLAGS = [
     "Update Started",
     "Uninstalling",
     "Backup Running",
+    # Steam leaves bits 13-15 unused (see EAppState); placeholders keep
+    # APP_STATE_FLAGS[index + 1] aligned with bit index.
+    "",
+    "",
+    "",
     "Reconfiguring",
     "Validating",
     "Adding Files",
@@ -88,8 +93,10 @@ class AppManifest:
         state_flags = self.app_state.get("StateFlags", 0)
         state_flags = bin(int(state_flags))[:1:-1]
         for index, flag in enumerate(state_flags):
-            if flag == "1":
-                states.append(APP_STATE_FLAGS[index + 1])
+            if flag == "1" and index + 1 < len(APP_STATE_FLAGS):
+                state = APP_STATE_FLAGS[index + 1]
+                if state:
+                    states.append(state)
         return states
 
     def is_installed(self) -> bool:
