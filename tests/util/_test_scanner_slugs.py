@@ -62,10 +62,12 @@ class TestScannerSlugCollision(unittest.TestCase):
         )
         from lutris.scanners.lutris import (  # noqa: E402
             find_game_folder,
+            find_game_folders,
             get_game_slugs_and_folders,
         )
 
         cls.find_game_folder = find_game_folder
+        cls.find_game_folders = find_game_folders
         cls.get_game_slugs_and_folders = get_game_slugs_and_folders
 
     @classmethod
@@ -120,6 +122,51 @@ class TestScannerSlugCollision(unittest.TestCase):
     def test_find_game_folder_returns_none_when_missing(self):
         slugs_map = type(self).get_game_slugs_and_folders(self.dirname)
         self.assertIsNone(type(self).find_game_folder(self.dirname, {"slug": "nope", "aliases": []}, slugs_map))
+
+    def test_find_game_folder_with_alias_dicts(self):
+        """Real API returns aliases as list of dicts, not bare strings."""
+        self._make_folder("Game")
+        self._make_folder("Other Game")
+        slugs_map = type(self).get_game_slugs_and_folders(self.dirname)
+        api_game = {"slug": "nonexistent", "aliases": [{"slug": "other-game", "name": "Other Game"}]}
+        found = type(self).find_game_folder(self.dirname, api_game, slugs_map)
+        expected = os.path.join(self.dirname, "Other Game")
+        self.assertEqual(found, expected)
+
+    def test_find_game_folder_with_aliases_none(self):
+        """Aliases key may exist with a None value; must not raise TypeError."""
+        self._make_folder("Game")
+        slugs_map = type(self).get_game_slugs_and_folders(self.dirname)
+        api_game = {"slug": "game", "aliases": None}
+        found = type(self).find_game_folder(self.dirname, api_game, slugs_map)
+        expected = os.path.join(self.dirname, "Game")
+        self.assertEqual(found, expected)
+
+    def test_find_game_folder_with_alias_strings(self):
+        """Aliases may also be plain strings."""
+        self._make_folder("Game")
+        self._make_folder("Other Game")
+        slugs_map = type(self).get_game_slugs_and_folders(self.dirname)
+        api_game = {"slug": "nonexistent", "aliases": ["other-game"]}
+        found = type(self).find_game_folder(self.dirname, api_game, slugs_map)
+        expected = os.path.join(self.dirname, "Other Game")
+        self.assertEqual(found, expected)
+
+    def test_scan_directory_checks_second_colliding_folder(self):
+        """When the first colliding folder is already installed, the second
+        colliding folder must still be evaluated instead of being skipped."""
+        self._make_folder("Game")
+        self._make_folder("game")
+        slugs_map = type(self).get_game_slugs_and_folders(self.dirname)
+        directories = {os.path.join(self.dirname, "Game")}
+        api_game = {"slug": "game", "aliases": [], "name": "Test Game"}
+        found = type(self).find_game_folders(self.dirname, api_game, slugs_map)
+        expected = sorted([os.path.join(self.dirname, "Game"), os.path.join(self.dirname, "game")])
+        self.assertEqual(sorted(found), expected)
+        # The installed folder is skipped; the uninstalled colliding folder is returned
+        uninstalled = [f for f in found if f not in directories]
+        self.assertEqual(len(uninstalled), 1)
+        self.assertEqual(uninstalled[0], os.path.join(self.dirname, "game"))
 
 
 if __name__ == "__main__":
