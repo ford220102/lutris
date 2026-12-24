@@ -1,6 +1,7 @@
 """Module that actually runs the games."""
 
 # pylint: disable=too-many-public-methods disable=too-many-lines
+import io
 import json
 import os
 import re
@@ -8,6 +9,8 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tarfile
+import tempfile
 import time
 from gettext import gettext as _
 from typing import TYPE_CHECKING, Any, cast
@@ -1275,27 +1278,62 @@ def export_game(slug: str, dest_dir: str) -> None:
         "dosbox",
         "scummvm",
     ]
-    db_game = games_db.get_game_by_field(slug, "slug")
-    if not db_game:
+    if not slug or slug in (".", "..") or os.path.basename(slug) != slug:
+        raise ValueError("Invalid game slug")
+    matches = games_db.get_games_by_slug(slug)
+    if not matches:
         logger.error("Game %s not found", slug)
         return
+    if len(matches) != 1:
+        raise RuntimeError("Multiple installations match this game; cannot select a folder safely.")
+    db_game = matches[0]
     if db_game["runner"] not in exportable_runners:
         raise RuntimeError("Game %s can't be exported." % db_game["name"])
     if not db_game["directory"]:
         raise RuntimeError("No game directory set. Could we guess it?")
 
-    game = Game(db_game["id"])
-    if game.config:
-        db_game["config"] = game.config.game_level
-    else:
-        db_game["config"] = None
-    game_path = db_game["directory"]
-    config_path = os.path.join(db_game["directory"], "%s.lutris" % slug)
-    with open(config_path, "w", encoding="utf-8") as config_file:
-        json.dump(db_game, config_file, indent=2)
+    game_path = os.path.abspath(db_game["directory"])
+    if not os.path.isdir(game_path) or os.path.islink(game_path):
+        raise RuntimeError("Game directory must be an existing, non-symlink directory.")
+    game_path = os.path.realpath(game_path)
+    game_folder = os.path.basename(game_path)
+    if not game_folder:
+        raise RuntimeError("Cannot export the filesystem root.")
+    dest_dir = os.path.realpath(dest_dir)
+    if os.path.commonpath((game_path, dest_dir)) == game_path:
+        raise RuntimeError("The archive destination must be outside the game directory.")
     archive_path = os.path.join(dest_dir, "%s.tar.xz" % slug)
-    command = ["tar", "cJf", archive_path, os.path.basename(game_path)]
-    system.execute(command, cwd=os.path.dirname(game_path))
+    if os.path.lexists(archive_path):
+        raise FileExistsError(archive_path)
+
+    game = Game(db_game["id"])
+    db_game["config"] = game.config.game_level if game.config else None
+    metadata = json.dumps(db_game, indent=2).encode("utf-8")
+    config_name = f"{game_folder}/{slug}.lutris"
+
+    def check_member(member: tarfile.TarInfo) -> tarfile.TarInfo:
+        # The importer expects one unambiguous top-level .lutris metadata file.
+        if os.path.dirname(member.name) == game_folder and member.name.endswith(".lutris"):
+            raise RuntimeError("Existing game metadata would conflict with the archive metadata.")
+        if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+            raise RuntimeError(f"Cannot archive special file {member.name}.")
+        return member
+
+    # Stage in the destination filesystem, with private permissions; publish a
+    # completed archive using a no-clobber hard link instead of overwriting.
+    with tempfile.TemporaryDirectory(prefix=".lutris-export-", dir=dest_dir) as temporary_dir:
+        temporary_path = os.path.join(temporary_dir, "game.tar.xz")
+        with open(temporary_path, "xb") as temporary_file:
+            os.fchmod(temporary_file.fileno(), 0o600)
+            with tarfile.open(fileobj=temporary_file, mode="w:xz", dereference=False) as archive:
+                archive.add(game_path, arcname=game_folder, filter=check_member)
+                info = tarfile.TarInfo(config_name)
+                info.mode = 0o600
+                info.size = len(metadata)
+                archive.addfile(info, io.BytesIO(metadata))
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+        os.link(temporary_path, archive_path)
     logger.info("%s exported to %s", slug, archive_path)
 
 
