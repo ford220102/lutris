@@ -47,9 +47,7 @@ class TestScannerSlugCollision(unittest.TestCase):
             get_api_games=lambda *a, **k: {},
             get_game_installers=lambda *a: [],
         )
-        sys.modules["lutris.database.games"] = _make_stub(
-            "lutris.database.games", get_games=lambda *a, **k: []
-        )
+        sys.modules["lutris.database.games"] = _make_stub("lutris.database.games", get_games=lambda *a, **k: [])
         sys.modules["lutris.installer.errors"] = _make_stub(
             "lutris.installer.errors",
             MissingGameDependencyError=Exception,
@@ -66,6 +64,7 @@ class TestScannerSlugCollision(unittest.TestCase):
             find_game_folder,
             get_game_slugs_and_folders,
         )
+
         cls.find_game_folder = find_game_folder
         cls.get_game_slugs_and_folders = get_game_slugs_and_folders
 
@@ -120,11 +119,7 @@ class TestScannerSlugCollision(unittest.TestCase):
 
     def test_find_game_folder_returns_none_when_missing(self):
         slugs_map = type(self).get_game_slugs_and_folders(self.dirname)
-        self.assertIsNone(
-            type(self).find_game_folder(
-                self.dirname, {"slug": "nope", "aliases": []}, slugs_map
-            )
-        )
+        self.assertIsNone(type(self).find_game_folder(self.dirname, {"slug": "nope", "aliases": []}, slugs_map))
 
 
 if __name__ == "__main__":
