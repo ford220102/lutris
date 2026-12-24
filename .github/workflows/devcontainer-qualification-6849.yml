@@ -1,0 +1,199 @@
+# Temporary fork-only qualification workflow for upstream Lutris #6849.
+# Keep this out of the existing upstream PR and remove it after qualification.
+name: Devcontainer qualification 6849
+
+on:
+  push:
+    branches:
+      - qualify-6849-devcontainer-runtime-20261224
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lutris-devcontainer-6849-qualification
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    if: ${{ github.repository == 'ford220102/lutris' && github.event.repository.private == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Dev Containers CLI
+        id: cli_install
+        run: |
+          set -euo pipefail
+          # Never pass checkout credentials or user credentials to a container.
+          if git config --local --get-regexp '^http\..*\.extraheader$' >/dev/null; then
+            echo "Unexpected persisted checkout credential" >&2
+            exit 1
+          fi
+          docker version
+          node --version
+          npm install --prefix "$RUNNER_TEMP/lutris-devcontainer-cli" --no-audit --no-fund @devcontainers/cli@0.80.3
+          echo "$RUNNER_TEMP/lutris-devcontainer-cli/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Parse Linux GUI profile
+        run: |
+          set -euo pipefail
+          devcontainer --version
+          devcontainer read-configuration \
+            --workspace-folder "$GITHUB_WORKSPACE" \
+            --config "$GITHUB_WORKSPACE/.devcontainer/linux-gui/devcontainer.json" \
+            > "$RUNNER_TEMP/lutris-linux-gui-config.json"
+          jq -e '.configuration as $c |
+            $c.remoteUser == "vscode" and
+            ($c.remoteEnv | has("DISPLAY") or has("WAYLAND_DISPLAY") or has("GDK_BACKEND") | not) and
+            ($c | has("postStartCommand") | not)' \
+            "$RUNNER_TEMP/lutris-linux-gui-config.json"
+          echo "Linux GUI profile parsed; actual VS Code host-display forwarding is not exercised by this CLI."
+
+      - name: Build and start fresh default devcontainer
+        id: up
+        if: ${{ !cancelled() && steps.cli_install.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          # Actual lifecycle: Dockerfile build, postCreateCommand, postStartCommand.
+          timeout 14m devcontainer up \
+            --workspace-folder "$GITHUB_WORKSPACE" \
+            --config "$GITHUB_WORKSPACE/.devcontainer/devcontainer.json" \
+            --id-label "lutris-qa-run=$GITHUB_RUN_ID" \
+            --build-no-cache > "$RUNNER_TEMP/lutris-devcontainer-up.json"
+          jq -e '.outcome == "success"' "$RUNNER_TEMP/lutris-devcontainer-up.json"
+          cid=$(jq -er '.containerId | select(length > 0)' "$RUNNER_TEMP/lutris-devcontainer-up.json")
+          # The CLI runner mounts only the public checkout. No host SSH/GPG/Docker
+          # sockets, other host paths, public port bindings or privileged container.
+          docker inspect "$cid" | jq -e --arg workspace "$GITHUB_WORKSPACE" '
+            .[0] |
+            .HostConfig.Privileged == false and
+            .HostConfig.NetworkMode != "host" and
+            ((.HostConfig.PortBindings // {}) | length) == 0 and
+            ([.Mounts[] | select(.Type == "bind") | .Source] == [$workspace])'
+          echo "Fresh devcontainer lifecycle and mount policy verified."
+
+      - name: Terminal PATH, unprivileged user, hook and GTK4/WebKit6 imports
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 60s devcontainer exec --workspace-folder "$GITHUB_WORKSPACE" \
+            --id-label "lutris-qa-run=$GITHUB_RUN_ID" bash -c "$(cat <<'SCRIPT'
+          set -euo pipefail
+          test "$(id -un)" = vscode
+          test "$(id -u)" -ne 0
+          test "$DISPLAY" = :99
+          test "$GDK_BACKEND" = x11
+          test "$LUTRIS_ALLOW_LOCAL_PYTHON_PACKAGES" = 1
+          for command in python python3 mypy ruff nose2; do
+            test "$(command -v "$command")" = "$PWD/.venv/bin/$command"
+          done
+          test -x .git/hooks/pre-commit
+          test "$(readlink -f .git/hooks/pre-commit)" = "$PWD/.hooks/pre-commit"
+          xdpyinfo >/dev/null
+          python -c 'import gi, cairo, dbus; gi.require_version("Gtk", "4.0"); gi.require_version("Gdk", "4.0"); gi.require_version("WebKit", "6.0"); from gi.repository import Gtk, Gdk, WebKit; import lutris; print("GTK GI API", gi.get_required_version("Gtk"), "WebKit GI API", gi.get_required_version("WebKit"))'
+          echo "Terminal, hook and private Xvfb PASS."
+          SCRIPT
+          )"
+
+      - name: Actual make check
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 8m devcontainer exec --workspace-folder "$GITHUB_WORKSPACE" \
+            --id-label "lutris-qa-run=$GITHUB_RUN_ID" make check
+
+      - name: Actual make style
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 1m devcontainer exec --workspace-folder "$GITHUB_WORKSPACE" \
+            --id-label "lutris-qa-run=$GITHUB_RUN_ID" make style
+
+      - name: Actual make test (full suite)
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 8m devcontainer exec --workspace-folder "$GITHUB_WORKSPACE" \
+            --id-label "lutris-qa-run=$GITHUB_RUN_ID" dbus-run-session -- make test
+
+      - name: Pre-commit rejects deliberately unformatted Python
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 8m devcontainer exec --workspace-folder "$GITHUB_WORKSPACE" \
+            --id-label "lutris-qa-run=$GITHUB_RUN_ID" dbus-run-session -- bash -c "$(cat <<'SCRIPT'
+          set -euo pipefail
+          file=qa_6849_bad_format.py
+          test ! -e "$file"
+          test -x .git/hooks/pre-commit
+          test "$(readlink -f .git/hooks/pre-commit)" = "$PWD/.hooks/pre-commit"
+          before=$(git rev-parse HEAD)
+          log=$(mktemp)
+          trap 'git restore --staged -- "$file" 2>/dev/null || true; rm -f -- "$file" "$log"' EXIT
+          printf 'qa_bad_format= [1,2,3]\n' > "$file"
+          git add -- "$file"
+          set +e
+          timeout 7m git -c user.name='Lutris QA' -c user.email='qa@example.invalid' \
+            commit -m 'Temporary qualification: malformed formatting' > "$log" 2>&1
+          rc=$?
+          set -e
+          cat "$log"
+          # A timeout, missing tool or other failure must not count as a hook pass.
+          test "$rc" -eq 1
+          test "$(git rev-parse HEAD)" = "$before"
+          grep -F "Would reformat: $file" "$log"
+          if grep -F 'command is missing:' "$log"; then exit 1; fi
+          echo "Known formatting violation rejected, HEAD unchanged."
+          SCRIPT
+          )"
+
+      - name: Real Lutris main window mapped on private Xvfb
+        if: ${{ !cancelled() && steps.up.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          timeout 90s devcontainer exec --workspace-folder "$GITHUB_WORKSPACE" \
+            --id-label "lutris-qa-run=$GITHUB_RUN_ID" dbus-run-session -- bash -c "$(cat <<'SCRIPT'
+          set -euo pipefail
+          test "$DISPLAY" = :99
+          test "$GDK_BACKEND" = x11
+          xdpyinfo >/dev/null
+          p=$(mktemp -d)
+          mkdir -p "$p"/{home,cache,config,data,run}
+          chmod 700 "$p/run"
+          export HOME="$p/home" XDG_CACHE_HOME="$p/cache" XDG_CONFIG_HOME="$p/config"
+          export XDG_DATA_HOME="$p/data" XDG_RUNTIME_DIR="$p/run" LC_ALL=C.UTF-8
+          # Software renderer and synthetic first-run profile; no game downloads,
+          # user libraries or credentials. This tests UI, not GPU or game launch.
+          export GSK_RENDERER=cairo LUTRIS_SKIP_INIT=1
+          ./bin/lutris -d > "$p/start.log" 2>&1 &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true; wait "$app" 2>/dev/null || true; cat "$p/start.log"' EXIT
+          wid=
+          for ((i=0; i<45; i++)); do
+            kill -0 "$app"
+            candidate=$(xwininfo -root -tree | awk '$1 ~ /^0x/ && index($0, "\"Lutris\"") && !seen++ {print $1}')
+            if [[ -n "$candidate" ]] && xwininfo -id "$candidate" | grep -q 'Map State: IsViewable'; then
+              wid=$candidate
+              break
+            fi
+            sleep 1
+          done
+          test -n "$wid"
+          sleep 3
+          kill -0 "$app"
+          xwininfo -id "$wid" | tee "$p/window.log"
+          grep -q 'Map State: IsViewable' "$p/window.log"
+          if grep -F 'Traceback (most recent call last)' "$p/start.log"; then exit 1; fi
+          echo "Lutris main window is actually viewable on the isolated X display."
+          SCRIPT
+          )"
+
+      - name: Remove only this run's disposable container
+        if: always()
+        run: |
+          docker ps -aq --filter "label=lutris-qa-run=$GITHUB_RUN_ID" |
+            xargs -r docker rm -f
