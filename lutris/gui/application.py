@@ -614,7 +614,17 @@ class LutrisApplication(Gtk.Application):
         # Output game config
         if option := options.lookup_value("game-config"):
             game_slug = option.get_string()
-            db_game = games_db.get_game_by_field(game_slug, "id") or games_db.get_game_by_field(game_slug, "slug")
+            db_game = games_db.get_game_by_field(game_slug, "id")
+            if not db_game:
+                matches = games_db.get_games_by_slug(game_slug)
+                if len(matches) > 1:
+                    self._print(
+                        command_line,
+                        _('Multiple games match "%s". Use a game ID instead: %s')
+                        % (game_slug, ", ".join(sorted(game["id"] for game in matches))),
+                    )
+                    return 1
+                db_game = matches[0] if matches else None
             if not db_game:
                 self._print(command_line, _('Game "%s" could not be found') % game_slug)
                 return 1
