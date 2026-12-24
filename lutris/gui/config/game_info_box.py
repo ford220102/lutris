@@ -17,6 +17,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 # Lutris Modules
 from lutris import settings
+from lutris.api import get_game_details
 from lutris.game import Game
 from lutris.gui.config.boxes import AdvancedSettingsBox
 from lutris.gui.dialogs import ModalDialog
@@ -31,6 +32,7 @@ from lutris.gui.widgets.utils import (
 from lutris.runners import InvalidRunnerError, get_installed, import_runner
 from lutris.services.lutris import LutrisBanner, LutrisCoverart, LutrisIcon, download_lutris_media
 from lutris.services.service_media import resolve_media_path
+from lutris.util.game_metadata import normalize_public_game_metadata
 from lutris.util.jobs import AsyncCall
 from lutris.util.log import logger
 from lutris.util.portals import FileManagerPortal
@@ -68,6 +70,9 @@ class GameInfoBox(AdvancedSettingsBox):
         self.image_path_entries = {}
         self.image_path_open_button = {}
         self._game_config_location_entry = None
+        self.metadata_button: Gtk.Button | None = None
+        self.metadata_summary: Gtk.Label | None = None
+        self._metadata_request = 0
 
         if self.game:
             centering_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -83,6 +88,8 @@ class GameInfoBox(AdvancedSettingsBox):
         self.append(self._get_runner_box())  # Runner
 
         self.append(self._get_year_box())  # Year
+        if self.game and self.slug:
+            self.append(self._get_public_metadata_box())
 
         self.append(self._get_playtime_box())  # Playtime
 
@@ -149,6 +156,53 @@ class GameInfoBox(AdvancedSettingsBox):
         box.append(self.year_entry)
 
         return box
+
+    def _get_public_metadata_box(self):
+        """A read-only, on-demand preview, independent of stored user preferences."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=12, margin_end=12)
+        self.metadata_button = Gtk.Button(label=_("Fetch public game metadata"))
+        self.metadata_button.connect("clicked", self._fetch_public_metadata)
+        self.metadata_summary = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        box.append(self.metadata_button)
+        box.append(self.metadata_summary)
+        return box
+
+    def _fetch_public_metadata(self, _button):
+        slug = self.slug
+        button, summary = self.metadata_button, self.metadata_summary
+        if not slug or button is None or summary is None:
+            return
+        self._metadata_request += 1
+        request = self._metadata_request
+        button.set_sensitive(False)
+        summary.set_text(_("Loading metadata…"))
+
+        def loaded(details, error):
+            if request != self._metadata_request:
+                return
+            button.set_sensitive(True)
+            if self.slug != slug:
+                summary.set_text(_("Game changed; fetch metadata again."))
+                return
+            if error:
+                summary.set_text(_("Public metadata is unavailable."))
+                return
+            metadata = normalize_public_game_metadata(details)
+            labels = {
+                "year": _("Release year"),
+                "publisher": _("Publisher"),
+                "developer": _("Developer"),
+                "genres": _("Genres"),
+                "platforms": _("Platforms"),
+            }
+            rows = []
+            for field, label in labels.items():
+                if field in metadata:
+                    value = metadata[field]
+                    rows.append(f"{label}: {', '.join(value) if isinstance(value, list) else value}")
+            summary.set_text("\n".join(rows) if rows else _("No public metadata available."))
+
+        AsyncCall(get_game_details, loaded, slug, callback_target=self)
 
     def _get_playtime_box(self):
         box = Gtk.Box(spacing=12, margin_end=12, margin_start=12)
@@ -477,6 +531,12 @@ class GameInfoBox(AdvancedSettingsBox):
         if not self.slug_entry:
             return
         slug = self.slug_entry.get_text()
+        if slug != self.slug:
+            self._metadata_request += 1
+            if self.metadata_summary is not None:
+                self.metadata_summary.set_text(_("Game changed; fetch metadata again."))
+            if self.metadata_button is not None:
+                self.metadata_button.set_sensitive(bool(slug))
         self.slug = slug
         self.slug_entry.set_sensitive(False)
         if self.slug_change_button:
