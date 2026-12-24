@@ -10,26 +10,62 @@ from lutris.util.strings import slugify
 
 
 def get_game_slugs_and_folders(dirname):
-    """Scan a directory for games previously installed with lutris"""
+    """Scan a directory for games previously installed with lutris.
+
+    Returns a dict mapping a game slug to the list of folders that slugify to it.
+    Distinct folders can share a slug (e.g. "Game" and "game"); every folder is
+    kept so no installed game is silently dropped during a library scan.
+    """
     folders = os.listdir(dirname)
-    game_folders = {}
+    game_folders: dict[str, list[str]] = {}
     for folder in folders:
         if not os.path.isdir(os.path.join(dirname, folder)):
             continue
-        game_folders[slugify(folder)] = folder
+        slug = slugify(folder)
+        game_folders.setdefault(slug, []).append(folder)
     return game_folders
 
 
+def _alias_slugs(api_game):
+    """Yield the api_game slug and every alias slug.
+
+    Accepts aliases as strings or dicts with a "slug" key, and tolerates a
+    missing or None aliases value so real API responses never raise TypeError.
+    """
+    yield api_game["slug"]
+    for alias in api_game.get("aliases", []) or []:
+        if isinstance(alias, dict):
+            yield alias.get("slug")
+        else:
+            yield alias
+
+
 def find_game_folder(dirname, api_game, slugs_map):
-    if api_game["slug"] in slugs_map:
-        game_folder = os.path.join(dirname, slugs_map[api_game["slug"]])
-        if os.path.exists(game_folder):
-            return game_folder
-    for alias in api_game["aliases"]:
-        if alias["slug"] in slugs_map:
-            game_folder = os.path.join(dirname, slugs_map[alias["slug"]])
+    for slug in _alias_slugs(api_game):
+        if not slug:
+            continue
+        for folder in slugs_map.get(slug, []):
+            game_folder = os.path.join(dirname, folder)
             if os.path.exists(game_folder):
                 return game_folder
+    return None
+
+
+def find_game_folders(dirname, api_game, slugs_map):
+    """Return all existing folders matching the api_game slug or any alias slug.
+
+    Every colliding folder is returned so scan_directory can evaluate each one
+    instead of stopping at the first existing candidate.
+    """
+    found = []
+    for slug in _alias_slugs(api_game):
+        if not slug:
+            continue
+        for folder in slugs_map.get(slug, []):
+            game_folder = os.path.join(dirname, folder)
+            if os.path.exists(game_folder) and game_folder not in found:
+                found.append(game_folder)
+    return found
 
 
 def detect_game_from_installer(game_folder, installer):
@@ -78,25 +114,30 @@ def scan_directory(dirname):
     directories = get_used_directories()
     api_games = get_api_games(list(slugs_map.keys()))
     slugs_seen = set()
-    slugs_installed = set()
+    installed_map = {}
+    missing_map = {}
     for api_game in api_games:
         if api_game["slug"] in slugs_seen:
             continue
         slugs_seen.add(api_game["slug"])
-        game_folder = find_game_folder(dirname, api_game, slugs_map)
-        if game_folder in directories:
-            slugs_installed.add(api_game["slug"])
-            continue
-        full_path, installer = find_game(game_folder, api_game)
-        if full_path:
-            logger.info("Found %s in %s", api_game["name"], full_path)
-            try:
-                install_game(installer, game_folder)
-            except MissingGameDependencyError as ex:
-                logger.error("Skipped %s: %s", api_game["name"], ex)
-            download_lutris_media(installer["game_slug"])
-            slugs_installed.add(api_game["slug"])
-
-    installed_map = {slug: folder for slug, folder in slugs_map.items() if slug in slugs_installed}
-    missing_map = {slug: folder for slug, folder in slugs_map.items() if slug not in slugs_installed}
+        game_folders = find_game_folders(dirname, api_game, slugs_map)
+        found = False
+        for game_folder in game_folders:
+            if game_folder in directories:
+                installed_map[api_game["slug"]] = game_folder
+                found = True
+                break
+            full_path, installer = find_game(game_folder, api_game)
+            if full_path:
+                logger.info("Found %s in %s", api_game["name"], full_path)
+                try:
+                    install_game(installer, game_folder)
+                except MissingGameDependencyError as ex:
+                    logger.error("Skipped %s: %s", api_game["name"], ex)
+                download_lutris_media(installer["game_slug"])
+                installed_map[api_game["slug"]] = game_folder
+                found = True
+                break
+        if not found and game_folders:
+            missing_map[api_game["slug"]] = game_folders[0]
     return installed_map, missing_map
