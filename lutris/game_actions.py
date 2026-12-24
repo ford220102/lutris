@@ -8,7 +8,7 @@ from gettext import gettext as _
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gi.repository import Gio, Gtk
+from gi.repository import Gio, GLib, Gtk
 
 from lutris.config import duplicate_game_config
 from lutris.database import games
@@ -28,6 +28,7 @@ from lutris.services import SERVICES
 from lutris.services.base import BaseService
 from lutris.services.lutris import download_lutris_media
 from lutris.util import xdgshortcuts
+from lutris.util.installer_export import build_saved_installer, write_saved_installer
 from lutris.util.jobs import AsyncCall
 from lutris.util.log import logger
 from lutris.util.standalone_scripts import generate_script
@@ -288,6 +289,7 @@ class SingleGameActions(GameActions):
             ("view", _("View on Lutris.net"), self.on_view_game),
             ("view-store", _("View on store page"), self.on_view_store),
             ("duplicate", _("Duplicate"), self.on_game_duplicate),
+            ("export-saved-installer", _("Export saved installer script"), self.on_export_saved_installer),
             (None, "-", None),
             ("remove", _("Remove"), self.on_remove_game),
         ]
@@ -306,6 +308,7 @@ class SingleGameActions(GameActions):
 
         return {
             "duplicate": game.is_installed,
+            "export-saved-installer": bool(game.is_installed and game.config and game.config.game_level.get("script")),
             "install": self.is_installable,
             "add": not game.is_installed,
             "play": self.is_game_launchable,
@@ -488,6 +491,47 @@ class SingleGameActions(GameActions):
         # Download in the background; we'll update the LutrisWindow when this
         # completes, no need to wait for it.
         AsyncCall(download_lutris_media, None, db_game["slug"])
+
+    def on_export_saved_installer(self, _widget: Gtk.Widget) -> None:
+        game = self.game
+        if not game.config:
+            return
+        try:
+            recipe = build_saved_installer(game.config.game_level, game.runner_name)
+        except ValueError as ex:
+            dialogs.NoticeDialog(gtk_safe(str(ex)), parent=self.window)
+            return
+        warning = dialogs.QuestionDialog(
+            {
+                "title": _("Export saved installer script"),
+                "question": _(
+                    "This exports the saved recipe, not your installed files or later configuration changes. "
+                    "Environment overrides are omitted. Review all commands and URLs for private information "
+                    "before sharing the file. Continue?"
+                ),
+                "parent": self.window,
+            }
+        )
+        if warning.result != Gtk.ResponseType.YES:
+            return
+        dialog = Gtk.FileDialog()
+        dialog.set_title(_("Save installer script"))
+        dialog.set_initial_name(f"{slugify(recipe['slug']) or 'installer'}.yml")
+
+        def on_saved(file_dialog: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
+            try:
+                file = file_dialog.save_finish(result)
+            except GLib.Error:
+                return
+            if path := file.get_path():
+                try:
+                    write_saved_installer(recipe, path)
+                except OSError as ex:
+                    dialogs.NoticeDialog(gtk_safe(str(ex)), parent=self.window)
+            else:
+                dialogs.NoticeDialog(_("Please choose a local file."), parent=self.window)
+
+        dialog.save(self.window, None, on_saved)
 
     def _select_game_launch_config_name(self, game: Game) -> str | None:
         if not game.config:
