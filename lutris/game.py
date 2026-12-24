@@ -8,10 +8,13 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tarfile
+import tempfile
 import time
 from gettext import gettext as _
 from typing import TYPE_CHECKING, Any, cast
 
+import yaml
 from gi.repository import Gio, GLib, Gtk
 
 from lutris import settings
@@ -41,7 +44,6 @@ from lutris.util.log import LOG_BUFFERS, logger
 from lutris.util.steam.shortcut import remove_shortcut as remove_steam_shortcut
 from lutris.util.system import fix_path_case
 from lutris.util.timer import Timer
-from lutris.util.yaml import write_yaml_to_file
 
 if TYPE_CHECKING:
     from lutris.gui.application import LutrisApplication
@@ -1299,48 +1301,104 @@ def export_game(slug: str, dest_dir: str) -> None:
     logger.info("%s exported to %s", slug, archive_path)
 
 
-def import_game(file_path: str, dest_dir: str) -> None:
-    """Import a game in Lutris"""
-    if not os.path.exists(file_path):
-        raise RuntimeError("No file %s" % file_path)
-    logger.info("Importing %s to %s", file_path, dest_dir)
-    if not os.path.isdir(dest_dir):
-        os.makedirs(dest_dir)
-    original_file_list = set(os.listdir(dest_dir))
-    extract.extract_archive(file_path, dest_dir, merge_single=False)
-    new_file_list = set(os.listdir(dest_dir))
-    new_dir = list(new_file_list - original_file_list)[0]
-    game_dir = os.path.join(dest_dir, new_dir)
-    try:
-        game_config = [f for f in os.listdir(game_dir) if f.endswith(".lutris")][0]
-    except IndexError:
-        logger.error("No Lutris configuration file found in archive")
-        return
+def _relocate_import_config(value: Any, old_dir: str, new_dir: str) -> Any:
+    """Relocate absolute paths under the archived game directory, not neighbouring paths."""
+    if isinstance(value, dict):
+        return {key: _relocate_import_config(item, old_dir, new_dir) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_relocate_import_config(item, old_dir, new_dir) for item in value]
+    if isinstance(value, str) and (value == old_dir or value.startswith(old_dir + "/")):
+        return new_dir + value[len(old_dir) :]
+    return value
 
-    with open(os.path.join(game_dir, game_config), encoding="utf-8") as config_file:
-        lutris_config = json.load(config_file)
-    old_dir = lutris_config["directory"]
-    with open(os.path.join(game_dir, game_config), "r", encoding="utf-8") as config_file:
-        config_data = config_file.read()
-    config_data = config_data.replace(old_dir, game_dir)
-    with open(os.path.join(game_dir, game_config), "w", encoding="utf-8") as config_file:
-        config_file.write(config_data)
-    with open(os.path.join(game_dir, game_config), encoding="utf-8") as config_file:
-        lutris_config = json.load(config_file)
-    config_filename = os.path.join(settings.CONFIG_DIR, "games/%s.yml" % lutris_config["configpath"])
-    write_yaml_to_file(lutris_config["config"], config_filename)
-    game_id = games_db.add_game(
-        name=lutris_config["name"],
-        runner=lutris_config["runner"],
-        slug=lutris_config["slug"],
-        platform=lutris_config["platform"],
-        directory=game_dir,
-        installed=lutris_config["installed"],
-        year=lutris_config["year"],
-        lastplayed=lutris_config["lastplayed"],
-        configpath=lutris_config["configpath"],
-        playtime=lutris_config["playtime"],
-        service=lutris_config["service"],
-        service_id=lutris_config["service_id"],
-    )
+
+def import_game(file_path: str, dest_dir: str) -> None:
+    """Import a trusted Lutris game archive as a new installation without replacing existing files."""
+    if not os.path.isfile(file_path):
+        raise RuntimeError("No file %s" % file_path)
+    if not extract.TARFILE_HAS_FILTERS:
+        raise RuntimeError("Import requires Python with safe tar extraction filters.")
+    logger.info("Importing %s to %s", file_path, dest_dir)
+    dest_dir = os.path.abspath(dest_dir)
+    os.makedirs(dest_dir, exist_ok=True)
+
+    # Starting with an exclusively created directory prevents merging into an
+    # existing installation, even when two backups have identical folder names.
+    import_root = tempfile.mkdtemp(prefix="lutris-import-", dir=dest_dir)
+    config_filename = None
+    committed = False
+    try:
+        # Lutris exports tar archives. Do not invoke arbitrary self-extracting
+        # installer formats during game import.
+        with tarfile.open(file_path, "r:*") as archive:
+            archive.extractall(import_root, filter="data")
+        roots = os.listdir(import_root)
+        if len(roots) != 1:
+            raise RuntimeError("Game archive must contain exactly one game directory.")
+        game_dir = os.path.join(import_root, roots[0])
+        if not os.path.isdir(game_dir) or os.path.islink(game_dir):
+            raise RuntimeError("Game archive root is not a regular directory.")
+        metadata_files = [name for name in os.listdir(game_dir) if name.endswith(".lutris")]
+        if len(metadata_files) != 1:
+            raise RuntimeError("Game archive must contain exactly one Lutris configuration file.")
+        metadata_path = os.path.join(game_dir, metadata_files[0])
+        if not os.path.isfile(metadata_path) or os.path.islink(metadata_path):
+            raise RuntimeError("Lutris metadata must be a regular file.")
+        if os.path.getsize(metadata_path) > 1024 * 1024:
+            raise RuntimeError("Lutris metadata exceeds the supported size.")
+        with open(metadata_path, encoding="utf-8") as config_file:
+            lutris_config = json.load(config_file)
+        if not isinstance(lutris_config, dict):
+            raise RuntimeError("Invalid Lutris metadata.")
+        old_dir = lutris_config.get("directory")
+        if not isinstance(old_dir, str) or not os.path.isabs(old_dir) or not old_dir.rstrip("/"):
+            raise RuntimeError("Invalid archived game directory.")
+        game_config = lutris_config.get("config")
+        slug = lutris_config.get("slug")
+        runner = lutris_config.get("runner")
+        name = lutris_config.get("name")
+        if not isinstance(game_config, dict) or not all(
+            isinstance(item, str) and item for item in (slug, runner, name)
+        ):
+            raise RuntimeError("Invalid Lutris game configuration.")
+        if not is_valid_runner_name(runner):
+            raise RuntimeError("Invalid game runner.")
+        game_config = _relocate_import_config(game_config, old_dir.rstrip("/"), game_dir)
+
+        # The archive's configpath is never trusted as a local filename or ID.
+        # NamedTemporaryFile allocates a private and unique file atomically.
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="import-",
+            suffix=".yml",
+            dir=os.path.join(settings.CONFIG_DIR, "games"),
+            delete=False,
+        ) as config_file:
+            config_filename = config_file.name
+            yaml.safe_dump(game_config, config_file, default_flow_style=False)
+        config_id = os.path.basename(config_filename).removesuffix(".yml")
+        os.unlink(metadata_path)
+        game_id = games_db.add_game(
+            name=name,
+            runner=runner,
+            slug=slug,
+            platform=lutris_config.get("platform"),
+            directory=game_dir,
+            installed=lutris_config.get("installed"),
+            year=lutris_config.get("year"),
+            lastplayed=lutris_config.get("lastplayed"),
+            configpath=config_id,
+            playtime=lutris_config.get("playtime"),
+            service=lutris_config.get("service"),
+            service_id=lutris_config.get("service_id"),
+        )
+        committed = True
+    finally:
+        if not committed:
+            try:
+                if config_filename:
+                    os.unlink(config_filename)
+            finally:
+                shutil.rmtree(import_root)
     print("Added game with ID %s" % game_id)
