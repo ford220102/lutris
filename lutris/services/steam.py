@@ -224,10 +224,12 @@ class SteamService(BaseService):
         discovered_identities = getattr(steamapps_paths, "identities", identities)
         if identities != discovered_identities or None in identities.values():
             scan_complete = False
+        scanned_manifests: dict[str, set[str]] = {}
 
         def can_reconcile() -> bool:
-            # A disk can disappear or reveal a different underlying directory
-            # after we read it. Re-check just before any destructive operation.
+            # A disk can disappear, reveal a different underlying directory or
+            # gain a manifest after we read it. Re-check just before any
+            # destructive operation.
             nonlocal scan_complete
             if scan_complete:
                 for path, identity in identities.items():
@@ -235,9 +237,19 @@ class SteamService(BaseService):
                         logger.warning("Steam library changed during scan: %s", path)
                         scan_complete = False
                         break
+            if scan_complete:
+                for path, manifests in scanned_manifests.items():
+                    try:
+                        if set(get_appmanifests(path)) != manifests:
+                            logger.warning("Steam library listing changed during scan: %s", path)
+                            scan_complete = False
+                            break
+                    except OSError as ex:
+                        logger.warning("Unable to recheck Steam library %s: %s", path, ex)
+                        scan_complete = False
+                        break
             return scan_complete
 
-        scanned_manifests: dict[str, set[str]] = {}
         for steamapps_path in steamapps_paths:
             identity = identities[steamapps_path]
             if identity is None or identity != discovered_identities.get(steamapps_path):
@@ -285,17 +297,6 @@ class SteamService(BaseService):
         # listing before inferring that a missing game was actually uninstalled.
         if can_reconcile():
             scan_complete = can_prune_missing_steam_games(steamapps_paths)
-        if scan_complete:
-            for path, manifests in scanned_manifests.items():
-                try:
-                    if set(get_appmanifests(path)) != manifests:
-                        logger.warning("Steam library listing changed during scan: %s", path)
-                        scan_complete = False
-                        break
-                except OSError as ex:
-                    logger.warning("Unable to recheck Steam library %s: %s", path, ex)
-                    scan_complete = False
-                    break
 
         db_games = get_games(filters={"runner": "steam"}) if can_reconcile() else []
         for db_game in db_games:
@@ -417,9 +418,10 @@ class SteamService(BaseService):
                 delete_game(steam_game.id)
             else:
                 # Unsafe to emit a signal from a worker thread!
+                # Finish deleting even if the library changes now: uninstall()
+                # has already removed the config and shortcuts, so aborting
+                # here would leave an unusable row behind.
                 steam_game.uninstall()
-                if can_reconcile is not None and not can_reconcile():
-                    break
                 steam_game.delete()
             removed += 1
         return removed

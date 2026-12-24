@@ -244,6 +244,30 @@ class TestImportInstalledSteamGames(TestCase):
         self.remove_steam_shortcut.assert_not_called()
         self.assertIsInstance(result, ServiceReloadIncomplete)
 
+    def test_manifest_added_when_reconciliation_starts_preserves_config(self):
+        game_id = self.add_game_installed_by_lutris_installer()
+        original = games.get_game_by_field(game_id, "id")
+        config_path = self.directory / "games" / (original["configpath"] + ".yml")
+        config_before = config_path.read_bytes()
+        wrote_manifest = False
+
+        def add_manifest_on_reconciliation(*args, **kwargs):
+            nonlocal wrote_manifest
+            if not wrote_manifest and kwargs.get("filters") == {"runner": "steam"}:
+                wrote_manifest = True
+                (self.steamapps / ("appmanifest_%s.acf" % APPID)).write_text(
+                    APPMANIFEST % (APPID, FULLY_INSTALLED), encoding="utf-8"
+                )
+            return games.get_games(*args, **kwargs)
+
+        with patch("lutris.services.steam.get_games", side_effect=add_manifest_on_reconciliation):
+            result = SteamService().add_installed_games()
+
+        self.assertEqual(games.get_game_by_field(game_id, "id")["installed"], 1)
+        self.assertEqual(config_path.read_bytes(), config_before)
+        self.remove_steam_shortcut.assert_not_called()
+        self.assertIsInstance(result, ServiceReloadIncomplete)
+
     def test_installed_game_is_imported_once(self):
         self.set_installed_in_steam(True)
         service = SteamService()
@@ -436,6 +460,24 @@ class TestImportInstalledSteamGames(TestCase):
         for path, contents in original_bytes.items():
             self.assertEqual(path.read_bytes(), contents)
         self.remove_steam_shortcut.assert_not_called()
+
+    def test_unmount_after_duplicate_uninstall_still_removes_entry(self):
+        import_id = self.add_steam_import(playtime=PLAYTIME)
+        user_id = self.add_game_installed_by_lutris_installer()
+        db_games = games.get_games(filters={"service": "steam", "service_id": APPID})
+        reconcile = {"ok": True}
+        real_uninstall = Game.uninstall
+
+        def uninstall_then_unmount(game, *args, **kwargs):
+            real_uninstall(game, *args, **kwargs)
+            reconcile["ok"] = False
+
+        with patch.object(Game, "uninstall", autospec=True, side_effect=uninstall_then_unmount):
+            removed = SteamService().remove_duplicates(APPID, db_games, lambda: reconcile["ok"])
+
+        self.assertEqual(removed, 1)
+        self.assertIsNone(games.get_game_by_field(import_id, "id"))
+        self.assert_playable(user_id)
 
     def test_one_of_several_unplayed_duplicates_is_kept(self):
         self.add_steam_import()
