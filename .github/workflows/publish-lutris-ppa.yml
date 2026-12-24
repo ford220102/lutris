@@ -23,6 +23,8 @@ on:
 #
 # The only thing that really differs between the release and staging
 # builds is the target PPA_URI.
+permissions:
+  contents: read
 jobs:
   # Only build the release PPA when the event is not a prerelease, or on manual trigger.
   release-ppa:
