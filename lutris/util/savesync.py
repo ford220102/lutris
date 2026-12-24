@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import platform
 from datetime import datetime
@@ -238,6 +239,67 @@ def parse_save_info(save_info_path: str):
     return {"hostname": hostname, "datetime": datetime.fromtimestamp(int(ts))}
 
 
+def compare_save_files(current_save_files: dict, remote_save_info: dict) -> dict:
+    """Compare snapshot metadata without changing either snapshot or any files."""
+    if not isinstance(current_save_files, dict) or not isinstance(remote_save_info, dict):
+        raise ValueError("Invalid save snapshot metadata")
+
+    def get_files(snapshot, section):
+        value = snapshot.get(section)
+        if section == "configs":
+            legacy = snapshot.get("config")
+            # The root config field in current manifests is the save configuration,
+            # not a file section. Only consider a legacy section with a files list.
+            if isinstance(legacy, dict) and "files" in legacy:
+                if value is not None and value != legacy:
+                    raise ValueError("Conflicting config/configs save sections")
+                if value is None:
+                    value = legacy
+        if value is None:
+            return None
+        if not isinstance(value, dict) or not isinstance(value.get("files"), list):
+            raise ValueError("Invalid save section metadata: %s" % section)
+        result = {}
+        for file in value["files"]:
+            if not isinstance(file, dict) or not isinstance(file.get("file"), str) or not file["file"]:
+                raise ValueError("Invalid save file metadata")
+            name = file["file"]
+            if name in result or type(file.get("size")) is not int or file["size"] < 0:
+                raise ValueError("Duplicate or invalid save file metadata")
+            modified = file.get("modified")
+            if type(modified) not in (int, float) or (isinstance(modified, float) and not math.isfinite(modified)):
+                raise ValueError("Invalid save file timestamp")
+            result[name] = file
+        return result
+
+    unsynced = {}
+    for section in ("saves", "logs", "configs", "screenshots"):
+        local_files = get_files(current_save_files, section)
+        if local_files is None:
+            continue
+        remote_files = get_files(remote_save_info, section) or {}
+        changes = {"unsynced": [], "newer": [], "older": [], "missing": [], "conflict": []}
+        for filename, local_file in local_files.items():
+            remote_file = remote_files.get(filename)
+            if remote_file is None:
+                changes["unsynced"].append(filename)
+                continue
+            if local_file["modified"] > remote_file["modified"]:
+                changes["newer"].append(filename)
+            elif local_file["modified"] < remote_file["modified"]:
+                changes["older"].append(filename)
+            else:
+                local_hash = local_file.get("sha256")
+                remote_hash = remote_file.get("sha256")
+                if local_file["size"] != remote_file["size"] or (
+                    local_hash and remote_hash and local_hash != remote_hash
+                ):
+                    changes["conflict"].append(filename)
+        changes["missing"] = sorted(set(remote_files) - set(local_files))
+        unsynced[section] = changes
+    return unsynced
+
+
 def save_check(game):
     try:
         save_info = SaveInfo(game)
@@ -258,45 +320,22 @@ def save_check(game):
     existing_saves = get_existing_saves(client, remote_basedir)
     current_save_files = save_info.get_save_files()
     for save_path in existing_saves:
-        save_info_meta = parse_save_info(save_path)
-        host = save_info_meta["hostname"]
-        print("Host: %s (%s)" % (host, save_info_meta["datetime"].strftime("%c")))
-        remote_save_info = load_save_info(save_path)
-        unsynced = {}
-        for section in SAVE_TYPES:
-            if section not in current_save_files:
-                continue
-            files = {file_info["file"]: file_info for file_info in remote_save_info[section].get("files", [])}
-            local_files = {file_info["file"]: file_info for file_info in current_save_files[section].get("files", [])}
-            unsynced[section] = {"unsynced": [], "newer": [], "older": [], "missing": []}
-
-            for filename, file_info in local_files.items():
-                remote_file = files.get(filename)
-                if not remote_file:
-                    unsynced[section]["unsynced"].append(filename)
-                files[filename]["seen"] = True
-                if file_info["modified"] > files[filename]["modified"]:
-                    print("Local file %s is newer" % filename)
-                    unsynced[section]["newer"].append(filename)
-                if file_info["modified"] < files[filename]["modified"]:
-                    print("Local file %s is older" % filename)
-                    unsynced[section]["older"].append(filename)
-            for filename, file_info in files.items():
-                if file_info.get("seen"):
-                    continue
-                unsynced[section]["missing"].append(filename)
-
-        out_of_sync = False
-        for section in SAVE_TYPES:
-            if section not in unsynced:
-                continue
-            for _key, value in unsynced[section].items():
-                if value:
-                    out_of_sync = True
-        if not out_of_sync:
-            print("🟢 Save %s synced with local game" % os.path.basename(save_path))
-        else:
-            print("🟠 Save %s out of sync with local game" % os.path.basename(save_path))
-            print(unsynced)
-
-        os.remove(save_path)
+        try:
+            save_info_meta = parse_save_info(save_path)
+            host = save_info_meta["hostname"]
+            print("Host: %s (%s)" % (host, save_info_meta["datetime"].strftime("%c")))
+            remote_save_info = load_save_info(save_path)
+            unsynced = compare_save_files(current_save_files, remote_save_info)
+            out_of_sync = any(value for changes in unsynced.values() for value in changes.values())
+            if not out_of_sync:
+                print("Save %s metadata matches local game (contents not verified)" % os.path.basename(save_path))
+            else:
+                print("Save %s differs from local game" % os.path.basename(save_path))
+                print(unsynced)
+        except (ValueError, KeyError, OSError, OverflowError) as error:
+            logger.warning("Cannot compare save snapshot %s: %s", os.path.basename(save_path), error)
+        finally:
+            try:
+                os.remove(save_path)
+            except OSError as error:
+                logger.warning("Cannot remove temporary save metadata %s: %s", os.path.basename(save_path), error)
