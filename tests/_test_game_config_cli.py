@@ -3,7 +3,6 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import yaml
@@ -11,21 +10,21 @@ from gi.repository import GLib
 
 from lutris import settings
 from lutris.config import write_game_config
-from lutris.database import games, schema
+from lutris.database import games
 from lutris.gui.application import LutrisApplication
+from tests._test_pga import DatabaseTester
 
 
-class TestGameConfigCLI(TestCase):
+class TestGameConfigCLI(DatabaseTester):
     def setUp(self):
+        super().setUp()
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        for name, value in {"DB_PATH": str(root / "pga.db"), "CONFIG_DIR": str(root)}.items():
-            patcher = patch.object(settings, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        schema.syncdb()
-        (root / "games").mkdir()
+        patcher = patch.object(settings, "CONFIG_DIR", str(root / "config"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (root / "config/games").mkdir(parents=True)
         self.first = self.add_game("duplicate", "first.bin")
         self.second = self.add_game("duplicate", "second.bin")
         self.unique = self.add_game("unique", "unique.bin")
