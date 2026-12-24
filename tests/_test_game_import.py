@@ -1,15 +1,19 @@
 """Regression tests for importing game archives without replacing existing data."""
 
 import json
+import sqlite3
 import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from gi.repository import GLib
 
 from lutris import settings
 from lutris.config import write_game_config
 from lutris.database import games
 from lutris.game import import_game
+from lutris.gui.application import LutrisApplication
 from tests._test_pga import DatabaseTester
 
 
@@ -144,4 +148,58 @@ class TestGameImport(DatabaseTester):
         self.assertEqual(len(imported), 2)
         self.assertNotEqual(imported[0]["directory"], imported[1]["directory"])
         self.assertNotEqual(imported[0]["configpath"], imported[1]["configpath"])
+        self.assertEqual(self.old_config.read_bytes(), self.old_data)
+
+    def run_import_cli(self, with_destination=True):
+        options = GLib.VariantDict.new(None)
+        options.insert_value("import", GLib.Variant("s", str(self.archive)))
+        if with_destination:
+            options.insert_value("dest", GLib.Variant("s", str(self.destination)))
+        command_line = Mock()
+        command_line.get_options_dict.return_value = options
+        app = Mock()
+        app._print = LutrisApplication._print
+        with (
+            patch("lutris.gui.application.init_lutris"),
+            patch("lutris.gui.application.migrate"),
+            patch("lutris.gui.application.run_all_checks"),
+        ):
+            status = LutrisApplication.do_command_line(app, command_line)
+        return status, command_line.do_print_literal.call_args
+
+    def test_import_cli_missing_dest_is_not_success(self):
+        self.build_archive()
+        status, output = self.run_import_cli(with_destination=False)
+        self.assertEqual(status, 1)
+        self.assertIn("destination", output.args[1])
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_import_cli_rejected_archive_reports_failure(self):
+        self.build_archive(metadata=False)
+        status, output = self.run_import_cli()
+        self.assertEqual(status, 1)
+        self.assertIn("configuration", output.args[1])
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_import_cli_invalid_tar_reports_failure(self):
+        self.archive.write_bytes(b"not a tar file")
+        status, output = self.run_import_cli()
+        self.assertEqual(status, 1)
+        self.assertIsNotNone(output)
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_import_cli_success_registers_game(self):
+        self.build_archive()
+        status, _output = self.run_import_cli()
+        self.assertEqual(status, 0)
+        self.assertNotEqual(self.get_imported_game()["configpath"], self.config_id)
+        self.assertEqual(self.old_config.read_bytes(), self.old_data)
+
+    def test_import_cli_database_failure_reports_failure(self):
+        self.build_archive()
+        with patch("lutris.game.games_db.add_game", side_effect=sqlite3.OperationalError("database unavailable")):
+            status, output = self.run_import_cli()
+        self.assertEqual(status, 1)
+        self.assertIn("database unavailable", output.args[1])
+        self.assertEqual(list(self.destination.iterdir()), [])
         self.assertEqual(self.old_config.read_bytes(), self.old_data)

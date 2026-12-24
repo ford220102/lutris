@@ -20,7 +20,9 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
+import tarfile
 import tempfile
 import types
 from collections.abc import Callable
@@ -639,9 +641,13 @@ class LutrisApplication(Gtk.Application):
         if option := options.lookup_value("import"):
             filepath = option.get_string()
             if not dest_dir:
-                print("No destination dir given")
-            else:
+                self._print(command_line, "No destination dir given")
+                return 1
+            try:
                 import_game(filepath, dest_dir)
+            except (RuntimeError, OSError, ValueError, tarfile.TarError, sqlite3.Error, yaml.YAMLError) as ex:
+                self._print(command_line, "Failed to import game: %s" % ex)
+                return 1
             return 0
 
         if LUTRIS_EXPERIMENTAL_FEATURES_ENABLED:
