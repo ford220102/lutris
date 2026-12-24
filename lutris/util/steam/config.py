@@ -288,3 +288,47 @@ def get_steamapps_dirs() -> Iterable[str]:
             if path and os.path.isdir(path):
                 dirs.append(path)
     return system.list_unique_folders(dirs)
+
+
+def can_prune_missing_steam_games(scanned_paths: Iterable[str]) -> bool:
+    """Only infer removal when all configured Steam libraries were available for scanning."""
+    scanned = {os.path.realpath(path) for path in scanned_paths if os.path.isdir(path)}
+    if not scanned:
+        return False
+    try:
+        library_config = get_library_config()
+        steam_config = get_steam_config()
+    except (OSError, ValueError):
+        return False
+    # Without a known library configuration we cannot distinguish no installations
+    # from a missing Steam installation or an unavailable external library.
+    if not isinstance(library_config, dict):
+        return False
+    configured = []
+    for key, entry in library_config.items():
+        if not str(key).isdigit():
+            continue
+        if isinstance(entry, str):
+            path = entry
+        elif isinstance(entry, dict):
+            if "mounted" in entry and str(entry["mounted"]) != "1":
+                return False
+            path = entry.get("path")
+        else:
+            return False
+        if not isinstance(path, str) or not path:
+            return False
+        configured.append(path)
+    if isinstance(steam_config, dict):
+        for key, path in steam_config.items():
+            if key.startswith("BaseInstallFolder_"):
+                if not isinstance(path, str) or not path:
+                    return False
+                configured.append(path)
+    if not configured:
+        return False
+    for library in configured:
+        path = system.fix_path_case(os.path.join(library, "steamapps"))
+        if not path or os.path.realpath(path) not in scanned:
+            return False
+    return True

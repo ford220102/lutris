@@ -45,6 +45,8 @@ class TestImportInstalledSteamGames(TestCase):
             patch.object(
                 SteamService, "steamapps_paths", new_callable=PropertyMock, return_value=[str(self.steamapps)]
             ),
+            patch("lutris.util.steam.config.get_library_config", return_value={"0": {"path": str(self.directory)}}),
+            patch("lutris.util.steam.config.get_steam_config", return_value={}),
             # Don't touch the real desktop and Steam shortcuts when uninstalling
             patch("lutris.game.xdgshortcuts.remove_launcher"),
             patch("lutris.util.xdgshortcuts.get_launcher_path", self.get_launcher_path),
@@ -72,6 +74,48 @@ class TestImportInstalledSteamGames(TestCase):
 
     def get_imported_games(self):
         return games.get_games(filters={"service": "steam", "service_id": APPID})
+
+    def test_disconnected_library_does_not_remove_existing_config(self):
+        game_id = self.add_game_installed_by_lutris_installer()
+        original = games.get_game_by_field(game_id, "id")
+        config_path = self.directory / "games" / (original["configpath"] + ".yml")
+        config_before = config_path.read_bytes()
+        missing_library = self.directory / "disconnected"
+        library_config = {
+            "0": {"path": str(self.directory), "mounted": "1"},
+            "1": {"path": str(missing_library), "mounted": "0"},
+        }
+        with (
+            patch("lutris.util.steam.config.get_library_config", return_value=library_config),
+            patch("lutris.util.steam.config.get_steam_config", return_value={}),
+        ):
+            SteamService().add_installed_games()
+        self.assertEqual(games.get_game_by_field(game_id, "id")["installed"], 1)
+        self.assertEqual(config_path.read_bytes(), config_before)
+        self.remove_steam_shortcut.assert_not_called()
+
+    def test_available_game_is_still_imported_when_other_library_disconnected(self):
+        self.set_installed_in_steam(True)
+        library_config = {
+            "0": {"path": str(self.directory), "mounted": "1"},
+            "1": {"path": str(self.directory / "disconnected"), "mounted": "0"},
+        }
+        with patch("lutris.util.steam.config.get_library_config", return_value=library_config):
+            SteamService().add_installed_games()
+        imported = self.get_imported_games()
+        self.assertEqual(len(imported), 1)
+        self.assertEqual(imported[0]["installed"], 1)
+
+    def test_unreadable_library_does_not_remove_existing_config(self):
+        game_id = self.add_game_installed_by_lutris_installer()
+        original = games.get_game_by_field(game_id, "id")
+        config_path = self.directory / "games" / (original["configpath"] + ".yml")
+        config_before = config_path.read_bytes()
+        with patch("lutris.services.steam.get_appmanifests", side_effect=PermissionError("unavailable")):
+            SteamService().add_installed_games()
+        self.assertEqual(games.get_game_by_field(game_id, "id")["installed"], 1)
+        self.assertEqual(config_path.read_bytes(), config_before)
+        self.remove_steam_shortcut.assert_not_called()
 
     def test_installed_game_is_imported_once(self):
         self.set_installed_in_steam(True)

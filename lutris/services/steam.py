@@ -21,7 +21,12 @@ from lutris.util import xdgshortcuts
 from lutris.util.log import logger
 from lutris.util.merge_games import merge_library_data
 from lutris.util.steam.appmanifest import AppManifest, get_appmanifests
-from lutris.util.steam.config import get_active_steamid64, get_steam_library, get_steamapps_dirs
+from lutris.util.steam.config import (
+    can_prune_missing_steam_games,
+    get_active_steamid64,
+    get_steam_library,
+    get_steamapps_dirs,
+)
 from lutris.util.strings import slugify
 
 
@@ -199,19 +204,31 @@ class SteamService(BaseService):
         installed_slugs = []
         installed_appids = []
 
-        for steamapps_path in self.steamapps_paths:
-            for appmanifest_file in get_appmanifests(steamapps_path):
+        steamapps_paths = list(self.steamapps_paths)
+        scan_complete = can_prune_missing_steam_games(steamapps_paths)
+        for steamapps_path in steamapps_paths:
+            try:
+                manifest_files = get_appmanifests(steamapps_path)
+            except OSError as ex:
+                logger.warning("Unable to scan Steam library %s: %s", steamapps_path, ex)
+                scan_complete = False
+                continue
+            for appmanifest_file in manifest_files:
                 if steamapps_path not in stats["paths"]:
                     stats["paths"].append(steamapps_path)
                 app_manifest_path = os.path.join(steamapps_path, appmanifest_file)
                 try:
                     app_manifest = AppManifest(app_manifest_path)
+                    if not app_manifest.app_state:
+                        scan_complete = False
+                        continue
                     installed_appids.append(app_manifest.steamid)
                     slug = self.install_from_steam(app_manifest)
                     if slug:
                         installed_slugs.append(slug)
                     stats["installed"] += 1
                 except Exception as ex:
+                    scan_complete = False
                     logger.error("Failed to process app manifest %s: %s", app_manifest_path, ex)
 
         if stats["paths"]:
@@ -220,7 +237,9 @@ class SteamService(BaseService):
         else:
             logger.debug("No Steam folder found with games")
 
-        db_games = get_games(filters={"runner": "steam"})
+        if not scan_complete:
+            logger.warning("Steam library scan incomplete; preserving existing installations and shortcuts")
+        db_games = get_games(filters={"runner": "steam"}) if scan_complete else []
         for db_game in db_games:
             steam_game = Game(db_game["id"])
             if steam_game.config is None:
@@ -241,7 +260,7 @@ class SteamService(BaseService):
         logger.debug("%s Steam games removed", stats["removed"])
 
         db_appids = defaultdict(list)
-        db_games = get_games(filters={"service": "steam"})
+        db_games = get_games(filters={"service": "steam"}) if scan_complete else []
         for db_game in db_games:
             db_appids[db_game["service_id"]].append(db_game)
 

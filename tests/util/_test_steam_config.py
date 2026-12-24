@@ -136,3 +136,27 @@ class TestGetSteamappsDirs(TestCase):
     def test_ignores_library_entries_that_are_not_dicts(self):
         # Old-format libraryfolders.vdf mixes plain string values with library entries.
         self.assertEqual(self._get_steamapps_dirs({"TimeNextStatsReport": "1234", "1": "/media/games"}), [])
+
+
+class TestSteamPruneSafety(TestCase):
+    def test_only_complete_configured_libraries_can_prune(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            cases = [
+                ({"0": {"path": steam_dir}}, {}, [steamapps], True),
+                ({"0": steam_dir}, {}, [steamapps], True),
+                ({"0": {"path": steam_dir, "mounted": "0"}}, {}, [steamapps], False),
+                ({"0": {"path": steam_dir}, "1": {"path": "/not-mounted"}}, {}, [steamapps], False),
+                ({"0": {"path": steam_dir}}, {"BaseInstallFolder_1": "/not-mounted"}, [steamapps], False),
+                ({"0": {"path": steam_dir}}, {}, [], False),
+                ({"0": {"path": None}}, {}, [steamapps], False),
+                (None, {}, [steamapps], False),
+            ]
+            for library_config, legacy_config, paths, expected in cases:
+                with (
+                    self.subTest(library_config=library_config, legacy_config=legacy_config),
+                    patch.object(config, "get_library_config", return_value=library_config),
+                    patch.object(config, "get_steam_config", return_value=legacy_config),
+                ):
+                    self.assertEqual(config.can_prune_missing_steam_games(paths), expected)
