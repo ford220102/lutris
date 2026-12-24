@@ -70,6 +70,9 @@ class GameInfoBox(AdvancedSettingsBox):
         self.image_path_entries = {}
         self.image_path_open_button = {}
         self._game_config_location_entry = None
+        self.metadata_button: Gtk.Button | None = None
+        self.metadata_summary: Gtk.Label | None = None
+        self._metadata_request = 0
 
         if self.game:
             centering_container = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
@@ -166,18 +169,23 @@ class GameInfoBox(AdvancedSettingsBox):
 
     def _fetch_public_metadata(self, _button):
         slug = self.slug
-        if not slug:
+        button, summary = self.metadata_button, self.metadata_summary
+        if not slug or button is None or summary is None:
             return
-        self.metadata_button.set_sensitive(False)
-        self.metadata_summary.set_text(_("Loading metadata…"))
+        self._metadata_request += 1
+        request = self._metadata_request
+        button.set_sensitive(False)
+        summary.set_text(_("Loading metadata…"))
 
         def loaded(details, error):
-            self.metadata_button.set_sensitive(True)
+            if request != self._metadata_request:
+                return
+            button.set_sensitive(True)
             if self.slug != slug:
-                self.metadata_summary.set_text(_("Game changed; fetch metadata again."))
+                summary.set_text(_("Game changed; fetch metadata again."))
                 return
             if error:
-                self.metadata_summary.set_text(_("Public metadata is unavailable."))
+                summary.set_text(_("Public metadata is unavailable."))
                 return
             metadata = normalize_public_game_metadata(details)
             labels = {
@@ -185,13 +193,14 @@ class GameInfoBox(AdvancedSettingsBox):
                 "publisher": _("Publisher"),
                 "developer": _("Developer"),
                 "genres": _("Genres"),
+                "platforms": _("Platforms"),
             }
             rows = []
             for field, label in labels.items():
                 if field in metadata:
                     value = metadata[field]
-                    rows.append(f"{label}: {', '.join(value) if field == 'genres' else value}")
-            self.metadata_summary.set_text("\n".join(rows) if rows else _("No public metadata available."))
+                    rows.append(f"{label}: {', '.join(value) if isinstance(value, list) else value}")
+            summary.set_text("\n".join(rows) if rows else _("No public metadata available."))
 
         AsyncCall(get_game_details, loaded, slug, callback_target=self)
 
@@ -522,6 +531,12 @@ class GameInfoBox(AdvancedSettingsBox):
         if not self.slug_entry:
             return
         slug = self.slug_entry.get_text()
+        if slug != self.slug:
+            self._metadata_request += 1
+            if self.metadata_summary is not None:
+                self.metadata_summary.set_text(_("Game changed; fetch metadata again."))
+            if self.metadata_button is not None:
+                self.metadata_button.set_sensitive(bool(slug))
         self.slug = slug
         self.slug_entry.set_sensitive(False)
         if self.slug_change_button:

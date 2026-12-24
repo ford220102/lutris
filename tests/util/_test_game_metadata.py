@@ -42,7 +42,7 @@ class TestGameMetadata(unittest.TestCase):
         self.assertEqual(len(result["genres"]), 20)
 
     def test_click_fetches_on_demand_and_renders_plain_text(self):
-        instance = SimpleNamespace(slug="sample", metadata_button=Mock(), metadata_summary=Mock())
+        instance = SimpleNamespace(slug="sample", metadata_button=Mock(), metadata_summary=Mock(), _metadata_request=0)
         with patch.object(game_info_box, "AsyncCall") as async_call:
             game_info_box.GameInfoBox._fetch_public_metadata(instance, None)
             function, callback, slug = async_call.call_args.args
@@ -55,10 +55,44 @@ class TestGameMetadata(unittest.TestCase):
         instance.metadata_summary.set_markup.assert_not_called()
 
     def test_old_response_does_not_replace_current_game_metadata(self):
-        instance = SimpleNamespace(slug="old", metadata_button=Mock(), metadata_summary=Mock())
+        instance = SimpleNamespace(slug="old", metadata_button=Mock(), metadata_summary=Mock(), _metadata_request=0)
         with patch.object(game_info_box, "AsyncCall") as async_call:
             game_info_box.GameInfoBox._fetch_public_metadata(instance, None)
             _, callback, _ = async_call.call_args.args
             instance.slug = "new"
             callback({"publisher": "Old Publisher"}, None)
         instance.metadata_summary.set_text.assert_called_with("Game changed; fetch metadata again.")
+
+    def test_api_platforms_are_displayed_without_assuming_multiplayer(self):
+        data = {"platforms": [{"name": "Linux"}, {"name": "Windows"}], "co_op": True}
+        self.assertEqual(normalize_public_game_metadata(data), {"platforms": ["Linux", "Windows"]})
+
+    def test_explicitly_unpublished_game_metadata_is_not_shown(self):
+        self.assertEqual(normalize_public_game_metadata({"is_public": False, "year": 2026}), {})
+
+    def test_changing_slug_clears_previous_metadata(self):
+        instance = SimpleNamespace(
+            slug="old",
+            slug_entry=Mock(),
+            slug_change_button=Mock(),
+            metadata_summary=Mock(),
+            metadata_button=Mock(),
+            refresh_all_images_cb=Mock(),
+            _metadata_request=0,
+        )
+        instance.slug_entry.get_text.return_value = "new"
+        with patch.object(game_info_box, "AsyncCall"):
+            game_info_box.GameInfoBox.change_game_slug(instance)
+        instance.metadata_summary.set_text.assert_called_with("Game changed; fetch metadata again.")
+
+    def test_out_of_order_response_cannot_override_new_request(self):
+        instance = SimpleNamespace(slug="old", metadata_button=Mock(), metadata_summary=Mock(), _metadata_request=0)
+        with patch.object(game_info_box, "AsyncCall") as async_call:
+            game_info_box.GameInfoBox._fetch_public_metadata(instance, None)
+            _, first, _ = async_call.call_args.args
+            instance.slug = "new"
+            game_info_box.GameInfoBox._fetch_public_metadata(instance, None)
+            _, second, _ = async_call.call_args.args
+            second({"platforms": [{"name": "Linux"}]}, None)
+            first({"publisher": "Old Publisher"}, None)
+        instance.metadata_summary.set_text.assert_called_with("Platforms: Linux")
