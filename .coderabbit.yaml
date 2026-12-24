@@ -4,3 +4,6 @@ inheritance: true
 reviews:
   auto_review:
     drafts: true
+    # This draft targets a pinned upstream qualification base, not fork master.
+    base_branches:
+      - '^milestone-upstream-base-20261224-mupen$'
