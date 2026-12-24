@@ -2,10 +2,11 @@
 <interface>
   <requires lib="gtk" version="4.0"/>
   <object class="GtkAdjustment" id="zoom_adjustment">
-    <property name="upper">3</property>
-    <property name="value">1</property>
-    <property name="step-increment">1</property>
-    <property name="page-increment">1</property>
+    <property name="lower">50</property>
+    <property name="upper">200</property>
+    <property name="value">100</property>
+    <property name="step-increment">10</property>
+    <property name="page-increment">20</property>
   </object>
   <template class="LutrisWindow" parent="GtkApplicationWindow">
     <property name="title" translatable="yes">Lutris</property>
@@ -265,10 +266,25 @@
         <property name="orientation">vertical</property>
         <property name="spacing">3</property>
         <child>
+          <object class="GtkBox">
+            <property name="spacing">6</property>
+            <child>
+              <object class="GtkLabel">
+                <property name="label" translatable="yes">Image type</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkDropDown" id="media_type_dropdown">
+                <property name="hexpand">True</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
           <object class="GtkBox" id="zoom_box">
             <child>
               <object class="GtkLabel" id="zoom_label">
-                <property name="label" translatable="yes">Zoom </property>
+                <property name="label" translatable="yes">Zoom (%)</property>
               </object>
             </child>
             <child>
@@ -277,7 +293,7 @@
                 <property name="vexpand">True</property>
                 <property name="adjustment">zoom_adjustment</property>
                 <property name="round-digits">0</property>
-                <property name="draw-value">False</property>
+                <property name="draw-value">True</property>
                 <property name="has-origin">False</property>
               </object>
             </child>

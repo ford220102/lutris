@@ -528,7 +528,11 @@ system_options: list[dict[str, Any]] = [  # pylint: disable=invalid-name
         "type": "command_line",
         "label": _("Pre-launch script"),
         "advanced": True,
-        "help": _("Script to execute before the game starts"),
+        "help": _(
+            "Script to execute before the game starts. Gamescope settings are exposed as "
+            "LUTRIS_GAMESCOPE_ENABLED, LUTRIS_GAMESCOPE_GAME_RES and LUTRIS_GAMESCOPE_OUTPUT_RES. "
+            "Resolution values are WIDTHxHEIGHT, auto when automatic, or empty when Gamescope is disabled."
+        ),
     },
     {
         "section": _("Game execution"),

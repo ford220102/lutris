@@ -54,6 +54,10 @@ class ScriptInterpreter(GObject.Object, CommandsMixin):
             The method returns immediately, however."""
             raise NotImplementedError()
 
+        def begin_text_page(self, text, require_acceptance, callback):
+            """Present plain text; resume only after the user responds."""
+            raise NotImplementedError()
+
         def begin_input_menu(self, alias, options, preselect, callback):
             """Called to prompt the user to select among a list of options. When the user
             does so, the callback is invoked. The method returns immediately, however."""

@@ -832,6 +832,27 @@ selected is French, the "$INPUT_LANG" alias would be available in
 following directives and would correspond to "fr". "$INPUT" would work as well,
 up until the next input directive.
 
+Displaying plain text or an agreement
+-------------------------------------
+
+Use ``show_text`` to pause the installer and show instructions as plain text.
+It accepts exactly one of ``text`` (inline text) or ``file`` (a downloaded file
+ID or a path within the current installer cache or game folder). Files must
+be UTF-8 and text is limited to 256 KiB. HTML is shown literally, not rendered.
+
+Set ``require_acceptance`` to ``true`` if the user must explicitly acknowledge
+or accept the text before continuing. The installer cannot automatically accept
+it. ``agreement`` is a shorthand requiring acceptance of a file.
+
+Example::
+
+    - show_text:
+        text: "Close the game before proceeding."
+    - show_text:
+        file: license_file
+        require_acceptance: true
+    - agreement: additional_license_file
+
 Example scripts
 ===============
 

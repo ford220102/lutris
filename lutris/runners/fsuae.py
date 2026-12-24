@@ -7,6 +7,7 @@ from lutris import settings
 from lutris.runners.runner import Runner
 from lutris.util import system
 from lutris.util.display import get_display_manager
+from lutris.util.log import logger
 
 AMIGAS: dict[str, Any] = {
     "A500": {
@@ -58,33 +59,38 @@ def get_bios_hashes():
     return hashes, ext_hashes
 
 
-def scan_dir_for_bios(path):
-    """Return a tuple of mappings of Amiga models and their corresponding kickstart file.
-
-    Kickstart files must reside in `path`
-    The first mapping contains the kickstarts and the second one, the extensions (for CD32/CDTV)
-    """
-    bios_sizes = [262144, 524288]
+def scan_dir_for_bios(path, require_extension=True):
+    """Match user-provided ROM files by known SHA-1 for each Amiga model."""
+    bios_sizes = (262144, 524288)
     hashes, ext_hashes = get_bios_hashes()
     found_bios = {}
     found_ext = {}
-    incomplete_bios = []
-    for file_name in os.listdir(path):
-        abs_path = os.path.join(path, file_name)
-        file_size = os.path.getsize(abs_path)
-        if file_size not in bios_sizes:
+    matched_files = {}
+    try:
+        with os.scandir(path) as directory:
+            entries = sorted(directory, key=lambda entry: entry.name)
+    except OSError as error:
+        logger.warning("Unable to read Kickstart folder: %s", error)
+        return found_bios, found_ext
+
+    for entry in entries:
+        try:
+            if not entry.is_file(follow_symlinks=False) or entry.stat(follow_symlinks=False).st_size not in bios_sizes:
+                continue
+            checksum = system.get_file_checksum(entry.path, "sha1")
+        except OSError as error:
+            logger.debug("Unable to read Kickstart file %s: %s", entry.name, error)
             continue
-        checksum = system.get_file_checksum(abs_path, "sha1")
-        if checksum in hashes:
-            for model in hashes[checksum]:
-                found_bios[model] = abs_path
-        if checksum in ext_hashes:
-            for model in ext_hashes[checksum]:
-                found_ext[model] = abs_path
-    for model in found_bios:
-        if "bios_ext_sha1" in AMIGAS[model] and model not in found_ext:
-            incomplete_bios.append(model)
-    found_bios = {k: v for k, v in found_bios.items() if k not in incomplete_bios}
+        if checksum in hashes or checksum in ext_hashes:
+            matched_files.setdefault(checksum, entry.path)
+
+    for model, definition in AMIGAS.items():
+        main = next((matched_files[h] for h in definition["bios_sha1"] if h in matched_files), None)
+        extension = next((matched_files[h] for h in definition.get("bios_ext_sha1", []) if h in matched_files), None)
+        if extension:
+            found_ext[model] = extension
+        if main and (not require_extension or "bios_ext_sha1" not in definition or extension):
+            found_bios[model] = main
     return found_bios, found_ext
 
 
@@ -212,16 +218,22 @@ class fsuae(Runner):
             "help": _("Specify the Amiga model you want to emulate."),
         },
         {
+            "option": "kickstarts_dir",
+            "section": _("Kickstart"),
+            "label": _("Kickstart ROMs folder"),
+            "type": "directory",
+            "help": _(
+                "Select a folder of your Kickstart ROMs to choose a compatible ROM for the selected Amiga model."
+            ),
+        },
+        {
             "option": "kickstart_file",
             "section": _("Kickstart"),
-            "label": _("Kickstart ROMs location"),
+            "label": _("Kickstart ROM override"),
             "type": "file",
             "help": _(
-                "Choose the folder containing original Amiga Kickstart "
-                "ROMs. Refer to FS-UAE documentation to find how to "
-                "acquire them. Without these, FS-UAE uses a bundled "
-                "replacement ROM which is less compatible with Amiga "
-                "software."
+                "Optional specific Kickstart ROM. If set, this overrides automatic selection from the folder. "
+                "Leave empty to select by Amiga model or let FS-UAE use its default ROM."
             ),
         },
         {
@@ -229,7 +241,7 @@ class fsuae(Runner):
             "section": _("Kickstart"),
             "label": _("Extended Kickstart location"),
             "type": "file",
-            "help": _("Location of extended Kickstart used for CD32"),
+            "help": _("Optional extended Kickstart ROM for CD32/CDTV; overrides automatic selection."),
         },
         {
             "option": "gfx_fullscreen_amiga",
@@ -406,12 +418,39 @@ class fsuae(Runner):
             return "hard_drive"
         return "floppy_drive"
 
-    def get_params(self):  # pylint: disable=too-many-branches
+    def get_kickstart_params(self):
+        """Pass explicit overrides, otherwise look up ROMs for the selected model."""
+        model = self.runner_config.get("platform") or self.runner_config.get("model") or "A500"
+        folder = self.runner_config.get("kickstarts_dir")
+        main = self.runner_config.get("kickstart_file")
+        extended = self.runner_config.get("kickstart_ext_file")
+        # Previous versions described kickstart_file as a folder despite using a file picker.
+        if main and os.path.isdir(main):
+            folder = folder or main
+            main = None
         params = []
+        if folder:
+            if os.path.isdir(folder):
+                params.append("--kickstarts_dir=%s" % folder)
+                if not main:
+                    bios, extensions = scan_dir_for_bios(folder, require_extension=not bool(extended))
+                    main = bios.get(model)
+                    if main and not extended:
+                        extended = extensions.get(model)
+            else:
+                logger.warning("Kickstart folder does not exist: %s", folder)
+        if main:
+            params.append("--kickstart_file=%s" % main)
+        if extended:
+            params.append("--kickstart_ext_file=%s" % extended)
+        return params
+
+    def get_params(self):  # pylint: disable=too-many-branches
+        params = self.get_kickstart_params()
+        model = self.runner_config.get("platform") or self.runner_config.get("model")
+        if model:
+            params.append("--amiga_model=%s" % model)
         option_params = {
-            "kickstart_file": "--kickstart_file=%s",
-            "kickstart_ext_file": "--kickstart_ext_file=%s",
-            "platform": "--amiga_model=%s",
             "cpumodel": "--cpu=%s",
             "fmemory": "--fast_memory=%s",
             "ziiimem": "--zorro_iii_memory=%s",
