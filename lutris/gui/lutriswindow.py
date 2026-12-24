@@ -53,7 +53,7 @@ from lutris.gui.widgets.utils import get_widget_children, keep_square, load_icon
 from lutris.runtime import ComponentUpdater, RunnerUpdater, RuntimeUpdater
 from lutris.search import GameSearch
 from lutris.search_predicate import NotPredicate
-from lutris.services.base import SERVICE_GAMES_LOADED, SERVICE_LOGIN, SERVICE_LOGOUT
+from lutris.services.base import SERVICE_GAMES_LOADED, SERVICE_LOGIN, SERVICE_LOGOUT, ServiceReloadIncomplete
 from lutris.services.lutris import LutrisService, sync_media
 from lutris.style_manager import THEME_CHANGED
 from lutris.util import datapath
@@ -1657,4 +1657,9 @@ def _handle_esynclimiterror(error: EsyncLimitError, parent: Gtk.Window) -> None:
     ErrorDialog(error, message_markup=message, parent=parent)
 
 
+def _handle_incomplete_service_reload(error: ServiceReloadIncomplete, parent: Gtk.Window) -> None:
+    dialogs.NoticeDialog(message_markup=gtk_safe(str(error)), parent=parent)
+
+
 register_error_handler(EsyncLimitError, _handle_esynclimiterror)
+register_error_handler(ServiceReloadIncomplete, _handle_incomplete_service_reload)
