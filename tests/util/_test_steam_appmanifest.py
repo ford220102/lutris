@@ -11,7 +11,7 @@ import tempfile
 from textwrap import dedent
 from unittest import TestCase
 
-from lutris.util.steam.appmanifest import AppManifest, APP_STATE_FLAGS
+from lutris.util.steam.appmanifest import APP_STATE_FLAGS, AppManifest
 
 APPMANIFEST = dedent(
     """\
