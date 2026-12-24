@@ -20,15 +20,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libgtk-4-dev \
         libwebkitgtk-6.0-dev \
         libgdk-pixbuf-2.0-dev \
+        librsvg2-common \
         libdbus-1-dev \
         libdbus-glib-1-dev \
         pkg-config \
         gettext \
         dbus-x11 \
+        at-spi2-core \
+        xdg-desktop-portal \
+        xdg-desktop-portal-gtk \
         xvfb \
         xauth \
         p7zip-full \
         x11-utils \
+        x11-xserver-utils \
         libgl1-mesa-dri \
         mesa-utils \
         pciutils \

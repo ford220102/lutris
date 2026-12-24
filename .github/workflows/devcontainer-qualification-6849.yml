@@ -155,7 +155,7 @@ jobs:
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         run: |
           set -euo pipefail
-          timeout 90s devcontainer exec --workspace-folder "$GITHUB_WORKSPACE" \
+          timeout 140s devcontainer exec --workspace-folder "$GITHUB_WORKSPACE" \
             --id-label "lutris-qa-run=$GITHUB_RUN_ID" dbus-run-session -- bash -c "$(cat <<'SCRIPT'
           set -euo pipefail
           test "$DISPLAY" = :99
@@ -166,6 +166,42 @@ jobs:
           chmod 700 "$p/run"
           export HOME="$p/home" XDG_CACHE_HOME="$p/cache" XDG_CONFIG_HOME="$p/config"
           export XDG_DATA_HOME="$p/data" XDG_RUNTIME_DIR="$p/run" LC_ALL=C.UTF-8
+          export XDG_CURRENT_DESKTOP=Lutris-QA
+          # No systemd user session in this container. Select the real GTK
+          # backend and update activation on the private dbus-run-session bus.
+          mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
+          printf '[preferred]\ndefault=gtk\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
+          dbus-update-activation-environment DISPLAY GDK_BACKEND HOME \
+            XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_CURRENT_DESKTOP
+          # Prove the real Settings portal method used by StyleManager works
+          # before opening Lutris; a missing backend is a test failure.
+          timeout 25s python - <<'PYTHON'
+          import gi
+          gi.require_version("GdkPixbuf", "2.0")
+          from gi.repository import GdkPixbuf, Gio, GLib
+
+          proxy = Gio.DBusProxy.new_for_bus_sync(
+              Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None,
+              "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+              "org.freedesktop.portal.Settings", None,
+          )
+          result = proxy.call_sync(
+              "Read", GLib.Variant("(ss)", ("org.freedesktop.appearance", "color-scheme")),
+              Gio.DBusCallFlags.NONE, 15000, None,
+          )
+          color_scheme = result.unpack()[0]
+          assert type(color_scheme) is int and color_scheme in (0, 1, 2), repr(color_scheme)
+          print("Portal Settings color-scheme:", color_scheme)
+          pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale("share/lutris/media/logo.svg", 64, 64, True)
+          assert pixbuf.get_width() > 0 and pixbuf.get_height() > 0
+          print("SVG decoded:", pixbuf.get_width(), pixbuf.get_height())
+          PYTHON
+          gdbus call --session --timeout 5 --dest org.freedesktop.DBus \
+            --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner \
+            org.freedesktop.impl.portal.desktop.gtk | grep -Fx '(true,)'
+          gdbus call --session --timeout 10 --dest org.a11y.Bus \
+            --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress | grep -F 'unix:'
+          xrandr --query
           # Software renderer and synthetic first-run profile; no game downloads,
           # user libraries or credentials. This tests UI, not GPU or game launch.
           export GSK_RENDERER=cairo LUTRIS_SKIP_INIT=1
