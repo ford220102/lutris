@@ -10,26 +10,29 @@ from lutris.util.strings import slugify
 
 
 def get_game_slugs_and_folders(dirname):
-    """Scan a directory for games previously installed with lutris"""
+    """Scan a directory for games previously installed with lutris.
+
+    Returns a dict mapping a game slug to the list of folders that slugify to it.
+    Distinct folders can share a slug (e.g. "Game" and "game"); every folder is
+    kept so no installed game is silently dropped during a library scan.
+    """
     folders = os.listdir(dirname)
-    game_folders = {}
+    game_folders: dict[str, list[str]] = {}
     for folder in folders:
         if not os.path.isdir(os.path.join(dirname, folder)):
             continue
-        game_folders[slugify(folder)] = folder
+        slug = slugify(folder)
+        game_folders.setdefault(slug, []).append(folder)
     return game_folders
 
 
 def find_game_folder(dirname, api_game, slugs_map):
-    if api_game["slug"] in slugs_map:
-        game_folder = os.path.join(dirname, slugs_map[api_game["slug"]])
-        if os.path.exists(game_folder):
-            return game_folder
-    for alias in api_game["aliases"]:
-        if alias["slug"] in slugs_map:
-            game_folder = os.path.join(dirname, slugs_map[alias["slug"]])
+    for slug in (api_game["slug"], *api_game.get("aliases", [])):
+        for folder in slugs_map.get(slug, []):
+            game_folder = os.path.join(dirname, folder)
             if os.path.exists(game_folder):
                 return game_folder
+    return None
 
 
 def detect_game_from_installer(game_folder, installer):
