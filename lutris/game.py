@@ -1357,8 +1357,14 @@ def import_game(file_path: str, dest_dir: str) -> None:
         slug = lutris_config.get("slug")
         runner = lutris_config.get("runner")
         name = lutris_config.get("name")
-        if not isinstance(game_config, dict) or not all(
-            isinstance(item, str) and item for item in (slug, runner, name)
+        if (
+            not isinstance(game_config, dict)
+            or not isinstance(slug, str)
+            or not slug
+            or not isinstance(runner, str)
+            or not runner
+            or not isinstance(name, str)
+            or not name
         ):
             raise RuntimeError("Invalid Lutris game configuration.")
         if not is_valid_runner_name(runner):
