@@ -1,8 +1,9 @@
 """Handle Steam configuration"""
 
 import os
+import stat
 from collections import OrderedDict
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import requests
 
@@ -10,7 +11,7 @@ from lutris import settings
 from lutris.util import system
 from lutris.util.log import logger
 from lutris.util.steam.steamid import SteamID
-from lutris.util.steam.vdfutils import vdf_parse
+from lutris.util.steam.vdfutils import vdf_parse, vdf_parse_with_status
 
 STEAM_DATA_DIRS = (
     "~/.steam/debian-installation",
@@ -174,63 +175,69 @@ def get_steam_library(steamid: str) -> list[dict[str, Any]]:
     return []
 
 
+class SteamConfig(dict[str, Any]):
+    """Best-effort VDF data accompanied by its structural completeness."""
+
+    def __init__(self, data: dict[str, Any], complete: bool) -> None:
+        super().__init__(data)
+        self.complete = complete
+
+
+def _read_vdf_config(filename: str, keys: list[str]) -> SteamConfig | None:
+    try:
+        with open(filename, "r", encoding="utf-8") as stream:
+            before = os.fstat(stream.fileno())
+            data, complete = vdf_parse_with_status(stream)
+            after = os.fstat(stream.fileno())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        logger.warning("Unable to read Steam configuration %s", filename, exc_info=True)
+        return None
+
+    def version(info: os.stat_result) -> tuple[int, int, int, int]:
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    try:
+        # File replacement during the read is also an incomplete snapshot.
+        current = os.stat(filename)
+        complete = complete and version(before) == version(after) == version(current)
+    except OSError:
+        complete = False
+    entry: Any = data
+    for key in keys:
+        if not isinstance(entry, dict):
+            return None
+        entry = get_config_value(entry, key, warn_if_missing=False)
+    if not isinstance(entry, dict):
+        logger.warning("Steam configuration %s does not contain %s", filename, keys[-1])
+        return None
+    if not complete:
+        logger.warning("Incomplete Steam VDF: %s", filename)
+    return SteamConfig(entry, complete)
+
+
 def read_config(steam_data_dir: str | None) -> dict[str, Any] | None:
-    """Read the Steam configuration and return it as an object"""
-
-    def get_entry_case_insensitive(config_dict: dict[str, Any], path: list[str]) -> Any:
-        for key, _value in config_dict.items():
-            if key.lower() == path[0].lower():
-                if len(path) <= 1:
-                    return config_dict[key]
-
-                return get_entry_case_insensitive(config_dict[key], path[1:])
-        raise KeyError(path[0])
-
+    """Read the Steam configuration, retaining partial data for non-destructive imports."""
     if not steam_data_dir:
         return None
-    config_filename = os.path.join(steam_data_dir, "config/config.vdf")
-    if not system.path_exists(config_filename):
-        return None
-    with open(config_filename, "r", encoding="utf-8") as steam_config_file:
-        config = vdf_parse(steam_config_file, {})
-    try:
-        return dict(get_entry_case_insensitive(config, ["InstallConfigStore", "Software", "Valve", "Steam"]))
-    except KeyError as ex:
-        logger.error("Steam config %s is empty: %s", config_filename, ex)
-        return None
+    return _read_vdf_config(
+        os.path.join(steam_data_dir, "config/config.vdf"),
+        ["InstallConfigStore", "Software", "Valve", "Steam"],
+    )
 
 
 def read_library_folders(steam_data_dir: str | None) -> dict[str, Any] | None:
-    """Read the Steam Library Folders config and return it as an object"""
-
-    def get_entry_case_insensitive(library_dict: dict[str, Any], path: list[str]) -> Any:
-        for key, value in library_dict.items():
-            if key.lower() == path[0].lower():
-                if len(path) <= 1:
-                    return value
-                return get_entry_case_insensitive(library_dict[key], path[1:])
-        raise KeyError(path[0])
-
+    """Read the libraryfolders configuration, retaining usable entries if truncated."""
     if not steam_data_dir:
         return None
-    library_filename = os.path.join(steam_data_dir, "config/libraryfolders.vdf")
-    if not system.path_exists(library_filename):
-        return None
-    with open(library_filename, "r", encoding="utf-8") as steam_library_file:
-        library = vdf_parse(steam_library_file, {})
-    try:
-        library_folders = get_entry_case_insensitive(library, ["libraryfolders"])
-    except KeyError as ex:
-        logger.error("Steam libraryfolders %s is empty: %s", library_filename, ex)
-        return None
-    if not isinstance(library_folders, dict):
-        logger.error(
-            "Steam libraryfolders %s is not a dictionary: %s", library_filename, type(library_folders).__name__
-        )
-        return None
-    # The contentstatsid key is unused and causes problems when looking for library paths.
-    library_folders.pop("contentstatsid", None)
-    return library_folders
+    library = _read_vdf_config(os.path.join(steam_data_dir, "config/libraryfolders.vdf"), ["libraryfolders"])
+    if library is not None:
+        # The contentstatsid key is metadata, not a library path.
+        for key in list(library):
+            if key.lower() == "contentstatsid":
+                del library[key]
+    return library
 
 
 def get_steam_config() -> dict[str, Any] | None:
@@ -243,92 +250,136 @@ def get_library_config() -> dict[str, Any] | None:
     return read_library_folders(get_steam_dir())
 
 
-def get_steamapps_dirs() -> Iterable[str]:
-    """Return a list of the Steam library main + custom folders."""
-    dirs = []
-    # Extra colon-separated compatibility tools dirs environment variable
-    if compat_tool_paths := os.getenv("STEAM_EXTRA_COMPAT_TOOLS_PATHS"):
-        dirs += compat_tool_paths.split(":")
-    # Main steamapps dir and compatibilitytools.d dir
-    for data_dir in STEAM_DATA_DIRS:
-        for _dir in ["steamapps", "compatibilitytools.d"]:
-            abs_dir = os.path.join(os.path.expanduser(data_dir), _dir)
-            abs_dir = system.fix_path_case(abs_dir)
-            if abs_dir and os.path.isdir(abs_dir):
-                dirs.append(abs_dir)
+DirectoryIdentity = tuple[int, int]
 
-    # Custom dirs
-    steam_config = get_steam_config()
-    if steam_config:
-        i = 1
-        while "BaseInstallFolder_%s" % i in steam_config:
-            path = steam_config["BaseInstallFolder_%s" % i] + "/steamapps"
-            path = system.fix_path_case(path)
-            if path and os.path.isdir(path):
-                dirs.append(path)
-            i += 1
 
-    # New Custom dirs
-    library_config = get_library_config()
-    if library_config:
-        paths = []
-        for entry in library_config.values():
-            if not isinstance(entry, dict):
-                # Old-format libraryfolders.vdf lists libraries as plain strings.
+def steam_directory_identity(path: str) -> DirectoryIdentity:
+    """Use the directory device and inode, matching system.list_unique_folders."""
+    info = os.stat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise NotADirectoryError(path)
+    return info.st_dev, info.st_ino
+
+
+class SteamAppsPaths(list[str]):
+    """A list-compatible discovery snapshot, including errors and directory identities."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.complete = True
+        self.identities: dict[str, DirectoryIdentity] = {}
+
+
+def _discover_config(reader: Callable[[], dict[str, Any] | None]) -> dict[str, Any] | None:
+    try:
+        return reader()
+    except (OSError, ValueError):
+        logger.warning("Unable to discover Steam libraries from configuration", exc_info=True)
+        return None
+
+
+def _config_complete(config: dict[str, Any] | None) -> bool:
+    return isinstance(config, dict) and getattr(config, "complete", True) is True
+
+
+def _configured_libraries(
+    steam_config: dict[str, Any] | None, library_config: dict[str, Any] | None
+) -> tuple[list[str], bool]:
+    """Extract valid configured roots without discarding the other entries on errors."""
+    complete = _config_complete(steam_config) and _config_complete(library_config)
+    roots = []
+    if isinstance(steam_config, dict):
+        for key, path in steam_config.items():
+            if key.lower().startswith("baseinstallfolder_"):
+                if not isinstance(path, str) or not path:
+                    complete = False
+                    continue
+                roots.append(path)
+    if isinstance(library_config, dict):
+        for key, entry in library_config.items():
+            if not str(key).isdigit():
                 continue
-            path = entry.get("path")
-            if "mounted" in entry:
-                if path and entry.get("mounted") == "1":
-                    path = system.fix_path_case(path + "/steamapps")
-                    paths.append(path)
-            elif path:
-                path = system.fix_path_case(path + "/steamapps")
-                paths.append(path)
-        for path in paths:
-            if path and os.path.isdir(path):
-                dirs.append(path)
-    return system.list_unique_folders(dirs)
+            if isinstance(entry, str):
+                path = entry
+            elif isinstance(entry, dict):
+                mounted = get_config_value(entry, "mounted", warn_if_missing=False)
+                if mounted is not None and str(mounted) != "1":
+                    complete = False
+                    continue
+                path = get_config_value(entry, "path", warn_if_missing=False)
+            else:
+                complete = False
+                continue
+            if not isinstance(path, str) or not path:
+                complete = False
+                continue
+            roots.append(path)
+    return roots, complete and bool(roots)
+
+
+def get_steamapps_dirs() -> SteamAppsPaths:
+    """Discover readable Steam directories while retaining the completeness signal."""
+    result = SteamAppsPaths()
+    seen: set[DirectoryIdentity] = set()
+
+    def add_path(path: str, required: bool = False) -> None:
+        try:
+            path = system.fix_path_case(path)
+            identity = steam_directory_identity(path)
+        except (FileNotFoundError, NotADirectoryError):
+            if required:
+                result.complete = False
+                logger.warning("Steam directory is unavailable: %s", path)
+            return
+        except (OSError, ValueError):
+            result.complete = False
+            logger.warning("Unable to identify Steam directory %s", path, exc_info=True)
+            return
+        if identity not in seen:
+            seen.add(identity)
+            result.append(path)
+            result.identities[path] = identity
+
+    # Extra compatibility tool paths may be stale or inaccessible; do not let
+    # stat failure here discard the ordinary Steam library paths.
+    for path in os.getenv("STEAM_EXTRA_COMPAT_TOOLS_PATHS", "").split(":"):
+        if path:
+            add_path(path, required=True)
+    for data_dir in STEAM_DATA_DIRS:
+        for directory in ("steamapps", "compatibilitytools.d"):
+            add_path(os.path.join(os.path.expanduser(data_dir), directory))
+
+    # Read each source independently so a broken legacy config does not prevent
+    # importing from readable libraryfolders, or vice versa.
+    steam_config = _discover_config(get_steam_config)
+    library_config = _discover_config(get_library_config)
+    roots, complete = _configured_libraries(steam_config, library_config)
+    result.complete = result.complete and complete
+    for root in roots:
+        add_path(os.path.join(root, "steamapps"), required=True)
+    return result
 
 
 def can_prune_missing_steam_games(scanned_paths: Iterable[str]) -> bool:
-    """Only infer removal when all configured Steam libraries were available for scanning."""
-    scanned = {os.path.realpath(path) for path in scanned_paths if os.path.isdir(path)}
-    if not scanned:
+    """Only infer absence after complete discovery and matching directory identities."""
+    if isinstance(scanned_paths, SteamAppsPaths) and not scanned_paths.complete:
         return False
     try:
-        library_config = get_library_config()
-        steam_config = get_steam_config()
+        scanned = {path: steam_directory_identity(path) for path in scanned_paths}
+        if isinstance(scanned_paths, SteamAppsPaths) and scanned != scanned_paths.identities:
+            return False
+        if not scanned:
+            return False
+        roots, complete = _configured_libraries(
+            _discover_config(get_steam_config), _discover_config(get_library_config)
+        )
+        if not complete:
+            return False
+        scanned_identities = set(scanned.values())
+        for root in roots:
+            path = system.fix_path_case(os.path.join(root, "steamapps"))
+            if steam_directory_identity(path) not in scanned_identities:
+                return False
     except (OSError, ValueError):
         return False
-    # Without a known library configuration we cannot distinguish no installations
-    # from a missing Steam installation or an unavailable external library.
-    if not isinstance(library_config, dict):
-        return False
-    configured = []
-    for key, entry in library_config.items():
-        if not str(key).isdigit():
-            continue
-        if isinstance(entry, str):
-            path = entry
-        elif isinstance(entry, dict):
-            if "mounted" in entry and str(entry["mounted"]) != "1":
-                return False
-            path = entry.get("path")
-        else:
-            return False
-        if not isinstance(path, str) or not path:
-            return False
-        configured.append(path)
-    if isinstance(steam_config, dict):
-        for key, path in steam_config.items():
-            if key.startswith("BaseInstallFolder_"):
-                if not isinstance(path, str) or not path:
-                    return False
-                configured.append(path)
-    if not configured:
-        return False
-    for library in configured:
-        path = system.fix_path_case(os.path.join(library, "steamapps"))
-        if not path or os.path.realpath(path) not in scanned:
-            return False
     return True

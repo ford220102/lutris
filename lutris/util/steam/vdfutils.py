@@ -46,6 +46,76 @@ def vdf_parse(steam_config_file: IO[str], config: dict[str, Any]) -> dict[str, A
     return config
 
 
+def vdf_parse_with_status(steam_config_file: IO[str]) -> tuple[dict[str, Any], bool]:
+    """Parse quoted Steam VDF, returning partial mappings and structural completeness.
+
+    The legacy parser accepts EOF in nested objects. That is useful for best-effort
+    importing, but not safe as evidence that an unlisted library is absent.
+    """
+    config: dict[str, Any] = {}
+    try:
+        text = steam_config_file.read()
+    except (OSError, UnicodeDecodeError):
+        return config, False
+
+    # Treat braces only as syntax outside quoted strings. A stack distinguishes
+    # closing an individual library from closing the enclosing libraryfolders.
+    stack = [config]
+    key = None
+    pos = 0
+    complete = True
+    while pos < len(text):
+        char = text[pos]
+        pos += 1
+        if char.isspace() or (char == "\ufeff" and pos == 1):
+            continue
+        if char == "/" and text[pos : pos + 1] == "/":
+            end = text.find("\n", pos)
+            pos = len(text) if end == -1 else end + 1
+            continue
+        if char == "}":
+            if key is not None or len(stack) == 1:
+                return config, False
+            stack.pop()
+            continue
+        if char == "{":
+            if key is None:
+                return config, False
+            obj: dict[str, Any] = {}
+            if key in stack[-1]:
+                complete = False
+            stack[-1][key] = obj
+            stack.append(obj)
+            key = None
+            continue
+        if char != '"':
+            return config, False
+
+        value = []
+        while pos < len(text):
+            char = text[pos]
+            pos += 1
+            if char == '"':
+                break
+            if char == "\\" and pos < len(text) and text[pos] in ('"', "\\"):
+                value.append(text[pos])
+                pos += 1
+            else:
+                value.append(char)
+        else:
+            return config, False
+        token = "".join(value)
+        if key is None:
+            key = token
+        else:
+            if key in stack[-1]:
+                complete = False
+            stack[-1][key] = token
+            key = None
+
+    return config, complete and len(stack) == 1 and key is None
+
+
 def to_vdf(dict_data: dict[str, Any], level: int = 0) -> str:
     """Convert a dictionnary to Steam config file format"""
     vdf_data = ""

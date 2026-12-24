@@ -160,3 +160,210 @@ class TestSteamPruneSafety(TestCase):
                     patch.object(config, "get_steam_config", return_value=legacy_config),
                 ):
                     self.assertEqual(config.can_prune_missing_steam_games(paths), expected)
+
+
+class TestIncompleteSteamDiscovery(TestCase):
+    def _write_configs(self, steam_dir, library):
+        config_dir = os.path.join(steam_dir, "config")
+        os.makedirs(config_dir)
+        with open(os.path.join(config_dir, "libraryfolders.vdf"), "w", encoding="utf-8") as stream:
+            stream.write(library)
+        with open(os.path.join(config_dir, "config.vdf"), "w", encoding="utf-8") as stream:
+            stream.write('"InstallConfigStore"\n{\n"Software"\n{\n"Valve"\n{\n"Steam"\n{\n}\n}\n}\n}\n')
+
+    def test_truncated_libraries_are_not_trusted_for_removal(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            complete = '"libraryfolders"\n{\n"0"\n{\n"path" "%s"\n}\n}\n' % steam_dir
+            self._write_configs(steam_dir, complete)
+            config_filename = os.path.join(steam_dir, "config/libraryfolders.vdf")
+            for truncated in (complete[:-2], complete[:-2] + '"1', complete[:-2] + '"1"\n{\n'):
+                with self.subTest(truncated=truncated):
+                    with open(config_filename, "w", encoding="utf-8") as stream:
+                        stream.write(truncated)
+                    with patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)):
+                        self.assertIn(steamapps, config.get_steamapps_dirs())
+                        self.assertFalse(config.can_prune_missing_steam_games([steamapps]))
+
+    def test_missing_extra_path_preserves_available_library(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            with (
+                patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                patch.object(config, "get_steam_config", return_value={}),
+                patch.object(config, "get_library_config", return_value={"0": {"path": steam_dir}}),
+                patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": os.path.join(steam_dir, "missing")}),
+            ):
+                paths = config.get_steamapps_dirs()
+                self.assertIn(steamapps, paths)
+                self.assertFalse(config.can_prune_missing_steam_games(paths))
+
+    def test_permission_error_in_legacy_config_preserves_library(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            with (
+                patch.object(config, "STEAM_DATA_DIRS", ()),
+                patch.object(config, "get_steam_config", side_effect=PermissionError("unreadable config")),
+                patch.object(config, "get_library_config", return_value={"0": {"path": steam_dir}}),
+                patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": ""}),
+            ):
+                paths = config.get_steamapps_dirs()
+                self.assertIn(steamapps, paths)
+                self.assertFalse(config.can_prune_missing_steam_games(paths))
+
+    def test_bind_alias_matches_same_identity(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as steam_dir:
+            a = os.path.join(steam_dir, "a", "steamapps")
+            b = os.path.join(steam_dir, "b", "steamapps")
+            os.makedirs(a)
+            os.makedirs(b)
+            real_stat = os.stat
+
+            def fake_stat(path, *args, **kwargs):
+                original = real_stat(path, *args, **kwargs)
+                if path == b:
+                    alias = real_stat(a, *args, **kwargs)
+                    return SimpleNamespace(st_mode=original.st_mode, st_dev=alias.st_dev, st_ino=alias.st_ino)
+                return original
+
+            with (
+                patch.object(config, "get_library_config", return_value={"0": {"path": os.path.dirname(b)}}),
+                patch.object(config, "get_steam_config", return_value={}),
+                patch("os.stat", side_effect=fake_stat),
+            ):
+                self.assertTrue(config.can_prune_missing_steam_games([a]))
+
+    def test_denied_library_config_preserves_legacy_import(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            extra_dir = os.path.join(steam_dir, "old-library")
+            os.makedirs(os.path.join(extra_dir, "steamapps"))
+            self._write_configs(steam_dir, '"libraryfolders"\n{\n}\n')
+            legacy_filename = os.path.join(steam_dir, "config/config.vdf")
+            with open(legacy_filename, "w", encoding="utf-8") as stream:
+                stream.write(
+                    '"InstallConfigStore"\n{\n"Software"\n{\n"Valve"\n{\n"Steam"\n{\n'
+                    f'"BaseInstallFolder_1" "{extra_dir}"\n'
+                    "}\n}\n}\n}\n"
+                )
+            real_open = open
+
+            def denied_open(path, *args, **kwargs):
+                if str(path).endswith("libraryfolders.vdf"):
+                    raise PermissionError("test denial")
+                return real_open(path, *args, **kwargs)
+
+            with (
+                patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                patch("builtins.open", side_effect=denied_open),
+            ):
+                paths = config.get_steamapps_dirs()
+                self.assertIn(steamapps, paths)
+                self.assertIn(os.path.join(extra_dir, "steamapps"), paths)
+                self.assertFalse(config.can_prune_missing_steam_games(paths))
+
+    def test_denied_extra_path_and_regular_file_do_not_abort_discovery(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            denied = os.path.join(steam_dir, "denied")
+            os.makedirs(denied)
+            regular = os.path.join(steam_dir, "file")
+            with open(regular, "w", encoding="utf-8"):
+                pass
+            real_stat = os.stat
+
+            def denied_stat(path, *args, **kwargs):
+                if str(path) == denied:
+                    raise PermissionError("test denial")
+                return real_stat(path, *args, **kwargs)
+
+            with (
+                patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                patch.object(config, "get_steam_config", return_value={}),
+                patch.object(config, "get_library_config", return_value={"0": steam_dir}),
+                patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": f":{denied}:{regular}:"}),
+                patch("os.stat", side_effect=denied_stat),
+            ):
+                paths = config.get_steamapps_dirs()
+                self.assertEqual(list(paths), [steamapps])
+                self.assertFalse(config.can_prune_missing_steam_games(paths))
+
+    def test_legacy_string_libraries_and_symlink_are_supported(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            alias = os.path.join(steam_dir, "alias")
+            os.symlink(steam_dir, alias)
+            with (
+                patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                patch.object(config, "get_library_config", return_value={"0": steam_dir, "1": alias}),
+                patch.object(config, "get_steam_config", return_value={}),
+                patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": ""}),
+            ):
+                paths = config.get_steamapps_dirs()
+                self.assertEqual(list(paths), [steamapps])
+                self.assertTrue(config.can_prune_missing_steam_games(paths))
+
+    def test_replaced_directory_invalidates_snapshot(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            with (
+                patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                patch.object(config, "get_library_config", return_value={"0": steam_dir}),
+                patch.object(config, "get_steam_config", return_value={}),
+                patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": ""}),
+            ):
+                paths = config.get_steamapps_dirs()
+                self.assertTrue(config.can_prune_missing_steam_games(paths))
+                os.rename(steamapps, steamapps + "-old")
+                os.makedirs(steamapps)
+                self.assertFalse(config.can_prune_missing_steam_games(paths))
+
+    def test_identity_read_error_fails_closed(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            with (
+                patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                patch.object(config, "get_library_config", return_value={"0": steam_dir}),
+                patch.object(config, "get_steam_config", return_value={}),
+                patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": ""}),
+            ):
+                paths = config.get_steamapps_dirs()
+                self.assertTrue(config.can_prune_missing_steam_games(paths))
+                with patch.object(config, "steam_directory_identity", side_effect=PermissionError("gone")):
+                    self.assertFalse(config.can_prune_missing_steam_games(paths))
+
+    def test_config_modified_while_opened_preserves_best_effort_paths(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            steamapps = os.path.join(steam_dir, "steamapps")
+            os.makedirs(steamapps)
+            complete = '"libraryfolders"\n{\n"0"\n{\n"path" "%s"\n}\n}\n' % steam_dir
+            self._write_configs(steam_dir, complete)
+            config_filename = os.path.join(steam_dir, "config/libraryfolders.vdf")
+            real_parse = config.vdf_parse_with_status
+
+            def replace_during_parse(stream):
+                parsed = real_parse(stream)
+                if str(stream.name) == config_filename:
+                    replacement = config_filename + ".new"
+                    with open(replacement, "w", encoding="utf-8") as output:
+                        output.write(complete)
+                    os.replace(replacement, config_filename)
+                return parsed
+
+            with (
+                patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                patch.object(config, "vdf_parse_with_status", side_effect=replace_during_parse),
+            ):
+                paths = config.get_steamapps_dirs()
+                self.assertIn(steamapps, paths)
+                self.assertFalse(config.can_prune_missing_steam_games(paths))

@@ -2,6 +2,7 @@
 # Preserve existing inherited review settings; include draft pull requests.
 inheritance: true
 reviews:
+  profile: assertive
   auto_review:
     drafts: true
     # This draft targets a pinned upstream qualification base, not fork master.

@@ -8,6 +8,7 @@ from lutris import settings
 from lutris.config import write_game_config
 from lutris.database import categories, games, schema, sql
 from lutris.game import Game
+from lutris.services.base import ServiceReloadIncomplete
 from lutris.services.steam import SteamGame, SteamService
 from lutris.util.steam.appmanifest import APP_STATE_FLAGS
 
@@ -116,6 +117,132 @@ class TestImportInstalledSteamGames(TestCase):
         self.assertEqual(games.get_game_by_field(game_id, "id")["installed"], 1)
         self.assertEqual(config_path.read_bytes(), config_before)
         self.remove_steam_shortcut.assert_not_called()
+
+    def test_library_disappears_after_listing_preserves_existing_game(self):
+        game_id = self.add_game_installed_by_lutris_installer()
+        original = games.get_game_by_field(game_id, "id")
+        config_path = self.directory / "games" / (original["configpath"] + ".yml")
+        config_before = config_path.read_bytes()
+
+        def unplug(_path):
+            # Simulate the library vanishing immediately after its listing was read.
+            self.steamapps.rename(self.directory / "disconnected")
+            return []
+
+        with patch("lutris.services.steam.get_appmanifests", side_effect=unplug):
+            result = SteamService().add_installed_games()
+        self.assertEqual(games.get_game_by_field(game_id, "id")["installed"], 1)
+        self.assertEqual(config_path.read_bytes(), config_before)
+        self.remove_steam_shortcut.assert_not_called()
+        self.assertIsInstance(result, ServiceReloadIncomplete)
+
+    def test_library_replaced_by_mountpoint_after_listing_preserves_existing_game(self):
+        game_id = self.add_game_installed_by_lutris_installer()
+        original = games.get_game_by_field(game_id, "id")
+        config_path = self.directory / "games" / (original["configpath"] + ".yml")
+        config_before = config_path.read_bytes()
+
+        def unplug(_path):
+            # A mount point can still exist after the mounted filesystem is gone.
+            # Rename rather than delete the original, so its inode cannot be reused.
+            self.steamapps.rename(self.directory / "disconnected")
+            self.steamapps.mkdir()
+            return []
+
+        with patch("lutris.services.steam.get_appmanifests", side_effect=unplug):
+            result = SteamService().add_installed_games()
+        self.assertEqual(games.get_game_by_field(game_id, "id")["installed"], 1)
+        self.assertEqual(config_path.read_bytes(), config_before)
+        self.remove_steam_shortcut.assert_not_called()
+        self.assertIsInstance(result, ServiceReloadIncomplete)
+
+    def test_partial_scan_is_reported_but_available_game_remains_imported(self):
+        self.set_installed_in_steam(True)
+        library_config = {
+            "0": {"path": str(self.directory), "mounted": "1"},
+            "1": {"path": str(self.directory / "disconnected"), "mounted": "0"},
+        }
+        with patch("lutris.util.steam.config.get_library_config", return_value=library_config):
+            result = SteamService().add_installed_games()
+        self.assertEqual(self.get_imported_games()[0]["installed"], 1)
+        self.assertIsInstance(result, ServiceReloadIncomplete)
+
+    def test_unstatable_library_does_not_prevent_other_game_import(self):
+        self.set_installed_in_steam(True)
+        inaccessible = self.directory / "inaccessible"
+        inaccessible.mkdir()
+        original_identity = SteamService._library_identity
+
+        def identity(path):
+            if path == str(inaccessible):
+                return None
+            return original_identity(path)
+
+        with (
+            patch.object(
+                SteamService,
+                "steamapps_paths",
+                new_callable=PropertyMock,
+                return_value=[str(inaccessible), str(self.steamapps)],
+            ),
+            patch.object(SteamService, "_library_identity", side_effect=identity),
+        ):
+            result = SteamService().add_installed_games()
+
+        self.assertEqual(self.get_imported_games()[0]["installed"], 1)
+        self.assertIsInstance(result, ServiceReloadIncomplete)
+
+    def test_incomplete_discovery_cannot_be_treated_as_complete_after_reread(self):
+        game_id = self.add_game_installed_by_lutris_installer()
+        original = games.get_game_by_field(game_id, "id")
+        config_path = self.directory / "games" / (original["configpath"] + ".yml")
+        config_before = config_path.read_bytes()
+
+        class PartialPaths(list):
+            complete = False
+            identities = {str(self.steamapps): SteamService._library_identity(str(self.steamapps))}
+
+        # Current configuration now appears healthy, but discovery was incomplete.
+        # The list subclass's completeness must survive the scan.
+        with patch.object(
+            SteamService, "steamapps_paths", new_callable=PropertyMock, return_value=PartialPaths([str(self.steamapps)])
+        ):
+            result = SteamService().add_installed_games()
+
+        self.assertEqual(games.get_game_by_field(game_id, "id")["installed"], 1)
+        self.assertEqual(config_path.read_bytes(), config_before)
+        self.assertIsInstance(result, ServiceReloadIncomplete)
+
+    def test_manifest_listing_change_before_reconciliation_preserves_game(self):
+        game_id = self.add_game_installed_by_lutris_installer()
+        original = games.get_game_by_field(game_id, "id")
+        config_path = self.directory / "games" / (original["configpath"] + ".yml")
+        config_before = config_path.read_bytes()
+        manifest_name = "appmanifest_%s.acf" % APPID
+        with patch("lutris.services.steam.get_appmanifests", side_effect=[[], [manifest_name]]):
+            result = SteamService().add_installed_games()
+        self.assertEqual(games.get_game_by_field(game_id, "id")["installed"], 1)
+        self.assertEqual(config_path.read_bytes(), config_before)
+        self.assertIsInstance(result, ServiceReloadIncomplete)
+
+    def test_library_disappears_when_reconciliation_starts_preserves_config(self):
+        game_id = self.add_game_installed_by_lutris_installer()
+        original = games.get_game_by_field(game_id, "id")
+        config_path = self.directory / "games" / (original["configpath"] + ".yml")
+        config_before = config_path.read_bytes()
+
+        def unplug_on_reconciliation(*args, **kwargs):
+            if kwargs.get("filters") == {"runner": "steam"}:
+                self.steamapps.rename(self.directory / "disconnected")
+            return games.get_games(*args, **kwargs)
+
+        with patch("lutris.services.steam.get_games", side_effect=unplug_on_reconciliation):
+            result = SteamService().add_installed_games()
+
+        self.assertEqual(games.get_game_by_field(game_id, "id")["installed"], 1)
+        self.assertEqual(config_path.read_bytes(), config_before)
+        self.remove_steam_shortcut.assert_not_called()
+        self.assertIsInstance(result, ServiceReloadIncomplete)
 
     def test_installed_game_is_imported_once(self):
         self.set_installed_in_steam(True)
@@ -264,6 +391,51 @@ class TestImportInstalledSteamGames(TestCase):
         self.assertTrue(game.is_installed)
         self.assertTrue(Path(game.config.game_config_path).exists())
         self.assertEqual(game.config.game_level["game"]["appid"], APPID)
+
+    def test_incomplete_scan_preserves_duplicate_records_and_configs(self):
+        import_id = self.add_steam_import(playtime=5.0)
+        user_id = self.add_game_installed_by_lutris_installer()
+        originals = {game_id: games.get_game_by_field(game_id, "id") for game_id in (import_id, user_id)}
+        config_files = {self.directory / "games" / (record["configpath"] + ".yml") for record in originals.values()}
+        original_bytes = {path: path.read_bytes() for path in config_files}
+        self.set_installed_in_steam(True)
+        library_config = {
+            "0": {"path": str(self.directory), "mounted": "1"},
+            "1": {"path": str(self.directory / "disconnected"), "mounted": "0"},
+        }
+        with patch("lutris.util.steam.config.get_library_config", return_value=library_config):
+            result = SteamService().add_installed_games()
+        self.assertIsInstance(result, ServiceReloadIncomplete)
+        for game_id, record in originals.items():
+            self.assertEqual(games.get_game_by_field(game_id, "id"), record)
+        for path, contents in original_bytes.items():
+            self.assertEqual(path.read_bytes(), contents)
+        self.remove_steam_shortcut.assert_not_called()
+
+    def test_unmount_during_duplicate_merge_preserves_both_records_and_configs(self):
+        from lutris.util.merge_games import merge_library_data
+
+        import_id = self.add_steam_import(playtime=5.0)
+        user_id = self.add_game_installed_by_lutris_installer()
+        config_files = {
+            self.directory / "games" / (games.get_game_by_field(game_id, "id")["configpath"] + ".yml")
+            for game_id in (import_id, user_id)
+        }
+        original_bytes = {path: path.read_bytes() for path in config_files}
+        self.set_installed_in_steam(True)
+
+        def unplug_after_merge(old_game, kept_game):
+            merge_library_data(old_game, kept_game)
+            self.steamapps.rename(self.directory / "disconnected")
+
+        with patch("lutris.services.steam.merge_library_data", side_effect=unplug_after_merge):
+            result = SteamService().add_installed_games()
+        self.assertIsInstance(result, ServiceReloadIncomplete)
+        for game_id in (import_id, user_id):
+            self.assertTrue(games.get_game_by_field(game_id, "id")["installed"])
+        for path, contents in original_bytes.items():
+            self.assertEqual(path.read_bytes(), contents)
+        self.remove_steam_shortcut.assert_not_called()
 
     def test_one_of_several_unplayed_duplicates_is_kept(self):
         self.add_steam_import()
