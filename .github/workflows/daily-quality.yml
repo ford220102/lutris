@@ -1,0 +1,49 @@
+name: Daily compatibility checks
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'
+  pull_request:
+    paths:
+      - 'lutris/**'
+      - 'tests/**'
+      - '.github/workflows/daily-quality.yml'
+  push:
+    branches: ['quality/daily-ci-20261220']
+permissions:
+  contents: read
+concurrency:
+  group: daily-quality-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m compileall -q lutris/
+  distro-syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [archlinux:latest, fedora:latest, debian:stable, ubuntu:24.04]
+    container: ${{ matrix.distro }}
+    steps:
+      - name: Install Python and Git
+        run: |
+          if command -v pacman >/dev/null; then pacman -Syu --noconfirm python git; elif command -v dnf >/dev/null; then dnf install -y python3 git; else apt-get update && apt-get install -y python3 git; fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m compileall -q lutris/
