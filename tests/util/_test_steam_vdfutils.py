@@ -36,7 +36,7 @@ class TestVdfStructuralStatus(TestCase):
                 self.assertEqual(len(parsed["root"]), 2)
 
     def test_strict_stream_preserves_complete_lines_before_decode_failure(self):
-        prefix = b'"root" {\n"0" {"path" "/a"}\n' + b'\n' * 16384
+        prefix = b'"root" {\n"0" {"path" "/a"}\n' + b"\n" * 16384
         with TextIOWrapper(BytesIO(prefix + b'\xff"1" {"path" "/unsafe"} }'), encoding="utf-8") as stream:
             parsed, complete = vdf_parse_with_status(stream)
         self.assertFalse(complete)

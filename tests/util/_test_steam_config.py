@@ -386,8 +386,7 @@ class TestIncompleteSteamDiscovery(TestCase):
             for collision in cases:
                 with self.subTest(collision=collision):
                     text = (
-                        f'"libraryfolders" {{"0" {{"path" "{steam_dir}"}} '
-                        f'"1" {{{collision}}} "2" {{"PATH" "{good}"}}}}'
+                        f'"libraryfolders" {{"0" {{"path" "{steam_dir}"}} "1" {{{collision}}} "2" {{"PATH" "{good}"}}}}'
                     )
                     with open(filename, "w", encoding="utf-8") as stream:
                         stream.write(text)
@@ -430,10 +429,10 @@ class TestIncompleteSteamDiscovery(TestCase):
             filename = os.path.join(steam_dir, "config/libraryfolders.vdf")
             for padding in (0, 16384):
                 with self.subTest(padding=padding):
-                    prefix = f'"libraryfolders" {{"0" {{"path" "{good}"}} '.encode() + b'\n' * padding
+                    prefix = f'"libraryfolders" {{"0" {{"path" "{good}"}} '.encode() + b"\n" * padding
                     after = f'"1" {{"path" "{suffix}"}}}}'.encode()
                     with open(filename, "wb") as stream:
-                        stream.write(prefix + b'\xff' + after)
+                        stream.write(prefix + b"\xff" + after)
                     with (
                         patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
                         patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": ""}),

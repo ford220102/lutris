@@ -105,9 +105,7 @@ class TestSteamScanIntegrity(TestCase):
         (ambiguous / "steamapps").mkdir(parents=True)
         (self.steamapps / "appmanifest_123.acf").rename(good_apps / "appmanifest_123.acf")
         self.lib_file.write_text(
-            self.library
-            + f'"1" {{"path" "/not-mounted" "Path" "{ambiguous}"}} '
-            + f'"2" {{"PATH" "{good}"}} }}',
+            self.library + f'"1" {{"path" "/not-mounted" "Path" "{ambiguous}"}} ' + f'"2" {{"PATH" "{good}"}} }}',
             encoding="utf-8",
         )
         self.assertIsNotNone(SteamService().add_installed_games())
