@@ -96,3 +96,29 @@ class TestSteamScanIntegrity(TestCase):
         with patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": str(self.directory / "not-mounted")}):
             SteamService().add_installed_games()
         self.assert_partial_import_preserved()
+
+    def test_case_collision_preserves_existing_and_imports_other_library(self):
+        good = self.directory / "good"
+        ambiguous = self.directory / "ambiguous"
+        good_apps = good / "steamapps"
+        good_apps.mkdir(parents=True)
+        (ambiguous / "steamapps").mkdir(parents=True)
+        (self.steamapps / "appmanifest_123.acf").rename(good_apps / "appmanifest_123.acf")
+        self.lib_file.write_text(
+            self.library
+            + f'"1" {{"path" "/not-mounted" "Path" "{ambiguous}"}} '
+            + f'"2" {{"PATH" "{good}"}} }}',
+            encoding="utf-8",
+        )
+        self.assertIsNotNone(SteamService().add_installed_games())
+        self.assert_partial_import_preserved()
+
+    def test_invalid_utf8_imports_complete_external_entry_and_preserves_existing(self):
+        good = self.directory / "good"
+        good_apps = good / "steamapps"
+        good_apps.mkdir(parents=True)
+        (self.steamapps / "appmanifest_123.acf").rename(good_apps / "appmanifest_123.acf")
+        prefix = self.library + f'"1" {{"path" "{good}"}} '
+        self.lib_file.write_bytes(prefix.encode() + b'\xff"2" {} }')
+        self.assertIsNotNone(SteamService().add_installed_games())
+        self.assert_partial_import_preserved()

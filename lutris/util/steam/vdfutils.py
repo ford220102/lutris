@@ -1,5 +1,6 @@
 """Read and write VDF files"""
 
+import re
 from typing import IO, Any
 
 # Lutris Modules
@@ -53,17 +54,41 @@ def vdf_parse_with_status(steam_config_file: IO[str]) -> tuple[dict[str, Any], b
     importing, but not safe as evidence that an unlisted library is absent.
     """
     config: dict[str, Any] = {}
+    lines: list[str] = []
+    complete = True
+    # Configuration readers use surrogateescape so a decoding failure cannot
+    # swallow an otherwise readable prefix buffered in the same read. Never
+    # accept the malformed token or anything following the first invalid byte.
+    invalid_unicode = re.compile(r"[\ud800-\udfff]")
     try:
-        text = steam_config_file.read()
+        for line in steam_config_file:
+            invalid = invalid_unicode.search(line)
+            if invalid is not None:
+                lines.append(line[: invalid.start()])
+                complete = False
+                break
+            lines.append(line)
     except (OSError, UnicodeDecodeError):
-        return config, False
+        # Keep text already delivered by a strict reader before its failure.
+        complete = False
+    text = "".join(lines)
 
     # Treat braces only as syntax outside quoted strings. A stack distinguishes
     # closing an individual library from closing the enclosing libraryfolders.
-    stack = [config]
+    # Track keys as Steam's case-insensitive lookups see them.
+    stack: list[tuple[dict[str, Any], set[str]]] = [(config, set())]
     key = None
     pos = 0
-    complete = True
+
+    def store_value(name: str, value: Any) -> None:
+        nonlocal complete
+        current, seen_keys = stack[-1]
+        normalized = name.lower()
+        if normalized in seen_keys:
+            complete = False
+        seen_keys.add(normalized)
+        current[name] = value
+
     while pos < len(text):
         char = text[pos]
         pos += 1
@@ -82,10 +107,8 @@ def vdf_parse_with_status(steam_config_file: IO[str]) -> tuple[dict[str, Any], b
             if key is None:
                 return config, False
             obj: dict[str, Any] = {}
-            if key in stack[-1]:
-                complete = False
-            stack[-1][key] = obj
-            stack.append(obj)
+            store_value(key, obj)
+            stack.append((obj, set()))
             key = None
             continue
         if char != '"':
@@ -108,9 +131,7 @@ def vdf_parse_with_status(steam_config_file: IO[str]) -> tuple[dict[str, Any], b
         if key is None:
             key = token
         else:
-            if key in stack[-1]:
-                complete = False
-            stack[-1][key] = token
+            store_value(key, token)
             key = None
 
     return config, complete and len(stack) == 1 and key is None

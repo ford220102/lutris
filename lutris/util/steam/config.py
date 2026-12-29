@@ -185,7 +185,7 @@ class SteamConfig(dict[str, Any]):
 
 def _read_vdf_config(filename: str, keys: list[str]) -> SteamConfig | None:
     try:
-        with open(filename, "r", encoding="utf-8") as stream:
+        with open(filename, "r", encoding="utf-8", errors="surrogateescape") as stream:
             before = os.fstat(stream.fileno())
             data, complete = vdf_parse_with_status(stream)
             after = os.fstat(stream.fileno())
@@ -208,7 +208,11 @@ def _read_vdf_config(filename: str, keys: list[str]) -> SteamConfig | None:
     for key in keys:
         if not isinstance(entry, dict):
             return None
-        entry = get_config_value(entry, key, warn_if_missing=False)
+        matches = [name for name in entry if name.lower() == key.lower()]
+        if len(matches) > 1:
+            logger.warning("Ambiguous Steam configuration key %s in %s", key, filename)
+            return None
+        entry = entry[matches[0]] if matches else None
     if not isinstance(entry, dict):
         logger.warning("Steam configuration %s does not contain %s", filename, keys[-1])
         return None
@@ -302,6 +306,11 @@ def _configured_libraries(
             if isinstance(entry, str):
                 path = entry
             elif isinstance(entry, dict):
+                # Do not let a case-insensitive lookup pick an arbitrary path
+                # or mounted flag from an ambiguous library entry.
+                if len({name.lower() for name in entry}) != len(entry):
+                    complete = False
+                    continue
                 mounted = get_config_value(entry, "mounted", warn_if_missing=False)
                 if mounted is not None and str(mounted) != "1":
                     complete = False

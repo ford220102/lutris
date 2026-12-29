@@ -367,3 +367,78 @@ class TestIncompleteSteamDiscovery(TestCase):
                 paths = config.get_steamapps_dirs()
                 self.assertIn(steamapps, paths)
                 self.assertFalse(config.can_prune_missing_steam_games(paths))
+
+    def test_ambiguous_library_entry_is_not_scanned_but_other_roots_are(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            base = os.path.join(steam_dir, "steamapps")
+            roots = [os.path.join(steam_dir, name) for name in ("ambiguous-a", "ambiguous-b", "good")]
+            os.makedirs(base)
+            for root in roots:
+                os.makedirs(os.path.join(root, "steamapps"))
+            first, second, good = roots
+            self._write_configs(steam_dir, '"libraryfolders" {}')
+            filename = os.path.join(steam_dir, "config/libraryfolders.vdf")
+            cases = (
+                f'"path" "{first}" "Path" "{second}"',
+                f'"path" {{"nested" "{first}"}} "PATH" "{second}"',
+                f'"path" "{second}" "mounted" {{"x" "0"}} "Mounted" "1"',
+            )
+            for collision in cases:
+                with self.subTest(collision=collision):
+                    text = (
+                        f'"libraryfolders" {{"0" {{"path" "{steam_dir}"}} '
+                        f'"1" {{{collision}}} "2" {{"PATH" "{good}"}}}}'
+                    )
+                    with open(filename, "w", encoding="utf-8") as stream:
+                        stream.write(text)
+                    with (
+                        patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                        patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": ""}),
+                    ):
+                        paths = config.get_steamapps_dirs()
+                        self.assertEqual(list(paths), [base, os.path.join(good, "steamapps")])
+                        self.assertFalse(paths.complete)
+                        self.assertFalse(config.can_prune_missing_steam_games(paths))
+
+    def test_ambiguous_root_key_is_not_selected_by_last_spelling(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            base = os.path.join(steam_dir, "steamapps")
+            ambiguous = os.path.join(steam_dir, "ambiguous")
+            os.makedirs(base)
+            os.makedirs(os.path.join(ambiguous, "steamapps"))
+            self._write_configs(
+                steam_dir,
+                f'"libraryfolders" {{}} "LibraryFolders" {{"0" {{"path" "{ambiguous}"}}}}',
+            )
+            with (
+                patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": ""}),
+            ):
+                paths = config.get_steamapps_dirs()
+                self.assertEqual(list(paths), [base])
+                self.assertFalse(paths.complete)
+                self.assertFalse(config.can_prune_missing_steam_games(paths))
+
+    def test_invalid_utf8_preserves_short_and_long_readable_prefixes(self):
+        with tempfile.TemporaryDirectory() as steam_dir:
+            base = os.path.join(steam_dir, "steamapps")
+            good = os.path.join(steam_dir, "good")
+            suffix = os.path.join(steam_dir, "after-corruption")
+            for path in (base, os.path.join(good, "steamapps"), os.path.join(suffix, "steamapps")):
+                os.makedirs(path)
+            self._write_configs(steam_dir, '"libraryfolders" {}')
+            filename = os.path.join(steam_dir, "config/libraryfolders.vdf")
+            for padding in (0, 16384):
+                with self.subTest(padding=padding):
+                    prefix = f'"libraryfolders" {{"0" {{"path" "{good}"}} '.encode() + b'\n' * padding
+                    after = f'"1" {{"path" "{suffix}"}}}}'.encode()
+                    with open(filename, "wb") as stream:
+                        stream.write(prefix + b'\xff' + after)
+                    with (
+                        patch.object(config, "STEAM_DATA_DIRS", (steam_dir,)),
+                        patch.dict(os.environ, {"STEAM_EXTRA_COMPAT_TOOLS_PATHS": ""}),
+                    ):
+                        paths = config.get_steamapps_dirs()
+                        self.assertEqual(list(paths), [base, os.path.join(good, "steamapps")])
+                        self.assertFalse(paths.complete)
+                        self.assertFalse(config.can_prune_missing_steam_games(paths))
