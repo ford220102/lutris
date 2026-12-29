@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from lutris import settings
 from lutris.database import schema
 from lutris.database.services import ServiceGameCollection
-from lutris.services.base import BaseService
+from lutris.services.base import BaseService, ServiceReloadIncomplete
 from lutris.services.service_game import ServiceGame
 
 
@@ -121,3 +121,44 @@ class TestServiceReload(TestCase):
 
         self.assertCountEqual([game["appid"] for game in ServiceGameCollection.get_for_service("fake")], ["2", "4"])
         self.assertEqual(len(ServiceGameCollection.get_for_service("other")), 1)
+
+    def test_incomplete_scan_reports_warning_and_keeps_available_games(self):
+        service = FakeService([FakeGame("4", "Available Game")])
+        warning = ServiceReloadIncomplete("Some libraries were unavailable")
+        with patch.object(service, "add_installed_games", return_value=warning):
+            self.assertIs(self.reload(service), warning)
+        self.assertFalse(service.is_loading)
+        self.assertCountEqual([game["appid"] for game in ServiceGameCollection.get_for_service("fake")], ["4"])
+        self.assertEqual(len(ServiceGameCollection.get_for_service("other")), 1)
+
+
+class TestServiceReloadNotice(TestCase):
+    def test_incomplete_scan_uses_notice_handler_for_manual_and_login_reload(self):
+        from lutris.gui import dialogs
+        from lutris.gui.lutriswindow import LutrisWindow
+        from lutris.gui.widgets.sidebar import ServiceSidebarRow
+
+        warning = ServiceReloadIncomplete("Some libraries were unavailable")
+        parent = Mock()
+        sidebar = Mock()
+        sidebar.get_root.return_value = parent
+
+        def display_notice(error, parent):
+            # Exercise the actual registered handler without creating a real GTK window.
+            self.assertIs(error, warning)
+            dialogs.get_error_handler(type(error))(error, parent)
+
+        with (
+            patch("lutris.gui.widgets.sidebar.display_error", side_effect=display_notice),
+            patch("lutris.gui.widgets.sidebar.schedule_at_idle") as idle,
+            patch("lutris.gui.lutriswindow.dialogs.display_error", side_effect=display_notice),
+            patch("lutris.gui.lutriswindow.dialogs.NoticeDialog") as notice,
+        ):
+            ServiceSidebarRow.service_reloaded_cb(sidebar, warning)
+            notice.assert_called_once_with(message_markup=str(warning), parent=parent)
+            idle.assert_called_once_with(sidebar.enable_refresh_button, delay_seconds=2.0)
+            sidebar.service.logout.assert_not_called()
+            sidebar.service.login.assert_not_called()
+            notice.reset_mock()
+            LutrisWindow._service_reloaded_cb(parent, warning)
+            notice.assert_called_once_with(message_markup=str(warning), parent=parent)

@@ -34,6 +34,10 @@ class AuthTokenExpiredError(Exception):
     log-out and log-in again in response to this rather than reporting it."""
 
 
+class ServiceReloadIncomplete(Exception):
+    """The service refreshed available data, but could not fully reconcile its games."""
+
+
 class LutrisBanner(ServiceMedia):
     service = "lutris"
     size = BANNER_SIZE
@@ -155,14 +159,19 @@ class BaseService:
                     self._restore_games(previous_games)
                     raise
                 self.load_icons()
-                self.add_installed_games()
+                incomplete = self.add_installed_games()
+                if isinstance(incomplete, ServiceReloadIncomplete):
+                    # Keep successful imports and still notify both GUI callbacks.
+                    return incomplete
                 logger.debug("'%s' games reloaded", self.name)
             finally:
                 self.is_loading = False
 
-        def reload_cb(_result, error):
+        def reload_cb(result, error):
             logger.debug("Reload callback")
             SERVICE_GAMES_LOADED.fire(self)
+            if error is None and isinstance(result, ServiceReloadIncomplete):
+                error = result
             reloaded_callback(error)
 
         SERVICE_GAMES_LOADING.fire(self)
@@ -412,8 +421,9 @@ class BaseService:
         """Services can implement this method to scan for locally
         installed games and add them to lutris.
 
-        This runs on a worker thread, and must no trigger UI actions -
-        so no emitting signals here.
+        This runs on a worker thread, and must not trigger UI actions -
+        so no emitting signals here. Return a ServiceReloadIncomplete if
+        available games were imported but complete reconciliation was unsafe.
         """
 
     def get_game_directory(self, _installer):

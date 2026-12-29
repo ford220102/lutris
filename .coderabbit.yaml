@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Preserve existing inherited review settings; include draft pull requests.
+inheritance: true
+reviews:
+  profile: assertive
+  auto_review:
+    drafts: true
+    # This draft targets a pinned upstream qualification base, not fork master.
+    base_branches:
+      - '^milestone-upstream-base-20261224-mupen$'

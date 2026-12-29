@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from lutris.util.log import logger
-from lutris.util.steam.vdfutils import vdf_parse
+from lutris.util.steam.vdfutils import vdf_parse_with_status
 from lutris.util.strings import slugify
 from lutris.util.system import fix_path_case, path_exists
 
@@ -42,11 +42,28 @@ class AppManifest:
         self.appmanifest_path = appmanifest_path
         self.steamapps_path, filename = os.path.split(appmanifest_path)
         self.steamid = re.findall(r"(\d+)", filename)[-1]
-        self.appmanifest_data = {}
+        self.appmanifest_data: dict[str, Any] = {}
+        self.complete = False
 
         if path_exists(appmanifest_path):
             with open(appmanifest_path, "r", encoding="utf-8") as appmanifest_file:
-                self.appmanifest_data = vdf_parse(appmanifest_file, {})
+                before = os.fstat(appmanifest_file.fileno())
+                self.appmanifest_data, structurally_complete = vdf_parse_with_status(appmanifest_file)
+                after = os.fstat(appmanifest_file.fileno())
+
+            def version(info: os.stat_result) -> tuple[int, int, int, int]:
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+            try:
+                structurally_complete = structurally_complete and version(before) == version(after) == version(
+                    os.stat(appmanifest_path)
+                )
+            except OSError:
+                structurally_complete = False
+            app_state = self.appmanifest_data.get("AppState")
+            if structurally_complete and isinstance(app_state, dict):
+                fields = {key.lower(): value for key, value in app_state.items()}
+                self.complete = str(fields.get("appid")) == self.steamid and str(fields.get("stateflags", "")).isdigit()
         else:
             logger.error("Path to AppManifest file %s doesn't exist", appmanifest_path)
 
