@@ -1,7 +1,7 @@
 """Handle the game, runner and global system configurations."""
 
 import os
-import time
+import uuid
 from collections.abc import Iterable
 from shutil import copyfile
 from typing import Any, TypeAlias
@@ -19,8 +19,17 @@ SystemConfigDict: TypeAlias = dict[str, Any]
 
 
 def make_game_config_id(game_slug: str) -> str:
-    """Return an unique config id to avoid clashes between multiple games"""
-    return "{}-{}".format(game_slug, int(time.time()))
+    """Return a fresh config ID, including for same-slug batch registrations.
+
+    Keep the slug-numeric suffix format so existing config paths and renaming
+    still work. A random UUID avoids sharing the same epoch-second suffix
+    across installations and independent callers.
+    """
+    while True:
+        config_id = f"{game_slug}-{uuid.uuid4().int}"
+        config_path = os.path.join(settings.CONFIG_DIR, "games", f"{config_id}.yml")
+        if not os.path.lexists(config_path):
+            return config_id
 
 
 def write_game_config(game_slug: str, config: dict[str, Any]) -> str:
