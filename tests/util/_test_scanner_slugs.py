@@ -36,9 +36,7 @@ class TestScannerSlugCollision(unittest.TestCase):
         # Load the real scanner using a separate module object. It must not
         # replace an already-imported scanner or leak stubs to other tests.
         stubs = {
-            "lutris.api": _make_stub(
-                "lutris.api", get_api_games=lambda *a, **k: [], get_game_installers=lambda *a: []
-            ),
+            "lutris.api": _make_stub("lutris.api", get_api_games=lambda *a, **k: [], get_game_installers=lambda *a: []),
             "lutris.database.games": _make_stub("lutris.database.games", get_games=lambda *a, **k: []),
             "lutris.installer.errors": _make_stub("lutris.installer.errors", MissingGameDependencyError=Exception),
             "lutris.installer.interpreter": _make_stub("lutris.installer.interpreter", ScriptInterpreter=object),
