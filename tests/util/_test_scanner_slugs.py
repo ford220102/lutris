@@ -6,25 +6,20 @@ find_game_folder must locate a folder among colliding slugs.
 
 lutris.scanners.lutris imports GUI-heavy modules that need cairo, which is not
 available in this headless environment. Those modules are stubbed via sys.modules
-for the lifetime of this test class only and are restored afterwards so other
+while importing a separate scanner module and are restored afterwards so other
 test modules keep importing the real packages.
 """
 
+import importlib.util
 import os
 import sys
 import types
 import unittest
+from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock, call, patch
 
-from lutris.util.strings import slugify  # noqa: E402  (GLib-only import, headless-safe)
-
-_STUB_NAMES = [
-    "lutris.api",
-    "lutris.database.games",
-    "lutris.installer.errors",
-    "lutris.installer.interpreter",
-    "lutris.services.lutris",
-]
+from lutris.util.strings import slugify  # GLib-only import, headless-safe
 
 
 def _make_stub(modname, **attrs):
@@ -35,50 +30,29 @@ def _make_stub(modname, **attrs):
 
 
 class TestScannerSlugCollision(unittest.TestCase):
-    _original_modules = {}
-
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        for name in _STUB_NAMES:
-            cls._original_modules[name] = sys.modules.get(name)
-        sys.modules["lutris.api"] = _make_stub(
-            "lutris.api",
-            get_api_games=lambda *a, **k: {},
-            get_game_installers=lambda *a: [],
-        )
-        sys.modules["lutris.database.games"] = _make_stub("lutris.database.games", get_games=lambda *a, **k: [])
-        sys.modules["lutris.installer.errors"] = _make_stub(
-            "lutris.installer.errors",
-            MissingGameDependencyError=Exception,
-            ScriptingError=Exception,
-            LutrisError=Exception,
-        )
-        sys.modules["lutris.installer.interpreter"] = _make_stub(
-            "lutris.installer.interpreter", ScriptInterpreter=object
-        )
-        sys.modules["lutris.services.lutris"] = _make_stub(
-            "lutris.services.lutris", download_lutris_media=lambda *a, **k: None
-        )
-        from lutris.scanners.lutris import (  # noqa: E402
-            find_game_folder,
-            find_game_folders,
-            get_game_slugs_and_folders,
-        )
-
-        cls.find_game_folder = find_game_folder
-        cls.find_game_folders = find_game_folders
-        cls.get_game_slugs_and_folders = get_game_slugs_and_folders
-
-    @classmethod
-    def tearDownClass(cls):
-        super().tearDownClass()
-        sys.modules.pop("lutris.scanners.lutris", None)
-        for name, original in cls._original_modules.items():
-            if original is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = original
+        # Load the real scanner using a separate module object. It must not
+        # replace an already-imported scanner or leak stubs to other tests.
+        stubs = {
+            "lutris.api": _make_stub(
+                "lutris.api", get_api_games=lambda *a, **k: [], get_game_installers=lambda *a: []
+            ),
+            "lutris.database.games": _make_stub("lutris.database.games", get_games=lambda *a, **k: []),
+            "lutris.installer.errors": _make_stub("lutris.installer.errors", MissingGameDependencyError=Exception),
+            "lutris.installer.interpreter": _make_stub("lutris.installer.interpreter", ScriptInterpreter=object),
+            "lutris.services.lutris": _make_stub("lutris.services.lutris", download_lutris_media=lambda *a, **k: None),
+        }
+        source = Path(__file__).resolve().parents[2] / "lutris" / "scanners" / "lutris.py"
+        spec = importlib.util.spec_from_file_location("_scanner_slug_test", source)
+        assert spec is not None and spec.loader is not None
+        with patch.dict(sys.modules, stubs):
+            cls.scanner = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cls.scanner)
+        cls.find_game_folder = cls.scanner.find_game_folder
+        cls.find_game_folders = cls.scanner.find_game_folders
+        cls.get_game_slugs_and_folders = cls.scanner.get_game_slugs_and_folders
 
     def setUp(self):
         self._tmp = TemporaryDirectory()
@@ -152,21 +126,98 @@ class TestScannerSlugCollision(unittest.TestCase):
         expected = os.path.join(self.dirname, "Other Game")
         self.assertEqual(found, expected)
 
+    def _run_scan(self, api_games, registered=(), install_error=None):
+        scanner = type(self).scanner
+        installer = {"game_slug": "canonical-slug", "script": {"game": {"exe": "$GAMEDIR/game.exe"}}}
+        install = Mock(side_effect=install_error)
+        media = Mock()
+        with (
+            patch.object(scanner, "get_api_games", return_value=api_games) as get_api_games,
+            patch.object(scanner, "get_games", return_value=[{"directory": path} for path in registered]),
+            patch.object(scanner, "get_game_installers", return_value=[installer]),
+            patch.object(scanner, "install_game", install),
+            patch.object(scanner, "download_lutris_media", media),
+        ):
+            result = scanner.scan_directory(self.dirname)
+            self.assertEqual(get_api_games.call_count, 1)
+        return result, install, media, installer
+
+    def _scan_folders(self, *folders):
+        paths = []
+        for name, playable in folders:
+            path = self._make_folder(name)
+            if playable:
+                Path(path, "game.exe").touch()
+            paths.append(path)
+        return paths
+
+    @staticmethod
+    def _api_game(*aliases, slug="canonical-slug"):
+        return {"slug": slug, "aliases": list(aliases), "name": "Test Game"}
+
     def test_scan_directory_checks_second_colliding_folder(self):
-        """When the first colliding folder is already installed, the second
-        colliding folder must still be evaluated instead of being skipped."""
-        self._make_folder("Game")
+        """Actual scanner must register the second even when first is registered."""
+        first, second = self._scan_folders(("Game", False), ("game", True))
+        result, install, media, installer = self._run_scan([self._api_game({"slug": "game"})], registered=[first])
+        self.assertEqual(install.call_args_list, [call(installer, second)])
+        self.assertEqual(result, ({"game": ["Game", "game"]}, {}))
+        media.assert_called_once_with("canonical-slug")
+
+    def test_scan_directory_checks_valid_second_after_unusable_first(self):
+        _, second = self._scan_folders(("Game", False), ("game", True))
+        result, install, media, installer = self._run_scan([self._api_game({"slug": "game"})])
+        self.assertEqual(install.call_args_list, [call(installer, second)])
+        self.assertEqual(result, ({"game": ["game"]}, {"game": ["Game"]}))
+        media.assert_called_once_with("canonical-slug")
+
+    def test_scan_directory_registers_both_valid_collisions(self):
+        first, second = self._scan_folders(("Game", True), ("game", True))
+        result, install, _, installer = self._run_scan([self._api_game({"slug": "game"})])
+        self.assertEqual(install.call_args_list, [call(installer, first), call(installer, second)])
+        self.assertEqual(result, ({"game": ["Game", "game"]}, {}))
+
+    def test_scan_directory_reports_unknown_and_unplayable_folders(self):
+        self._scan_folders(("Game", False), ("game", False), ("Unknown", True))
+        result, install, media, _ = self._run_scan([self._api_game("game")])
+        self.assertEqual(result, ({}, {"game": ["Game", "game"], "unknown": ["Unknown"]}))
+        install.assert_not_called()
+        media.assert_not_called()
+
+    def test_scan_directory_does_not_reregister_known_directory(self):
+        first, _ = self._scan_folders(("Game", False), ("Unknown", False))
+        result, install, media, _ = self._run_scan([], registered=[first])
+        self.assertEqual(result, ({"game": ["Game"]}, {"unknown": ["Unknown"]}))
+        install.assert_not_called()
+        media.assert_not_called()
+
+    def test_scan_directory_failed_install_remains_missing_and_scan_continues(self):
+        _, second = self._scan_folders(("Game", True), ("game", True))
+        error = type(self).scanner.MissingGameDependencyError("missing")
+        result, install, media, installer = self._run_scan([self._api_game("game")], install_error=[error, None])
+        self.assertEqual(result, ({"game": ["game"]}, {"game": ["Game"]}))
+        self.assertEqual(install.call_args_list[1], call(installer, second))
+        media.assert_called_once_with("canonical-slug")
+
+    def test_scan_directory_order_is_stable_and_singletons_have_list_values(self):
+        (folder,) = self._scan_folders(("Single", True))
         self._make_folder("game")
-        slugs_map = type(self).get_game_slugs_and_folders(self.dirname)
-        directories = {os.path.join(self.dirname, "Game")}
-        api_game = {"slug": "game", "aliases": [], "name": "Test Game"}
-        found = type(self).find_game_folders(self.dirname, api_game, slugs_map)
-        expected = sorted([os.path.join(self.dirname, "Game"), os.path.join(self.dirname, "game")])
-        self.assertEqual(sorted(found), expected)
-        # The installed folder is skipped; the uninstalled colliding folder is returned
-        uninstalled = [f for f in found if f not in directories]
-        self.assertEqual(len(uninstalled), 1)
-        self.assertEqual(uninstalled[0], os.path.join(self.dirname, "game"))
+        self._make_folder("Game")
+        scanner = type(self).scanner
+        with patch.object(scanner.os, "listdir", return_value=["game", "Single", "Game"]):
+            first = self._run_scan([self._api_game("single")])[0]
+        with patch.object(scanner.os, "listdir", return_value=["Game", "Single", "game"]):
+            second, install, _, installer = self._run_scan([self._api_game("single")])
+        self.assertEqual(first, second)
+        self.assertEqual(second, ({"single": ["Single"]}, {"game": ["Game", "game"]}))
+        install.assert_called_once_with(installer, folder)
+
+    def test_scan_directory_shared_alias_and_repeated_api_row_do_not_duplicate_install(self):
+        (first,) = self._scan_folders(("Game", True))
+        api = self._api_game("game", {"slug": "game"})
+        result, install, media, installer = self._run_scan([api, api, self._api_game("game", slug="other")])
+        self.assertEqual(install.call_args_list, [call(installer, first)])
+        self.assertEqual(result, ({"game": ["Game"]}, {}))
+        media.assert_called_once_with("canonical-slug")
 
 
 if __name__ == "__main__":

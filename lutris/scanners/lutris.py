@@ -16,7 +16,7 @@ def get_game_slugs_and_folders(dirname):
     Distinct folders can share a slug (e.g. "Game" and "game"); every folder is
     kept so no installed game is silently dropped during a library scan.
     """
-    folders = os.listdir(dirname)
+    folders = sorted(os.listdir(dirname))
     game_folders: dict[str, list[str]] = {}
     for folder in folders:
         if not os.path.isdir(os.path.join(dirname, folder)):
@@ -35,8 +35,8 @@ def _alias_slugs(api_game):
     yield api_game["slug"]
     for alias in api_game.get("aliases", []) or []:
         if isinstance(alias, dict):
-            yield alias.get("slug")
-        else:
+            alias = alias.get("slug")
+        if isinstance(alias, str) and alias:
             yield alias
 
 
@@ -46,7 +46,7 @@ def find_game_folder(dirname, api_game, slugs_map):
             continue
         for folder in slugs_map.get(slug, []):
             game_folder = os.path.join(dirname, folder)
-            if os.path.exists(game_folder):
+            if os.path.isdir(game_folder):
                 return game_folder
     return None
 
@@ -63,7 +63,7 @@ def find_game_folders(dirname, api_game, slugs_map):
             continue
         for folder in slugs_map.get(slug, []):
             game_folder = os.path.join(dirname, folder)
-            if os.path.exists(game_folder) and game_folder not in found:
+            if os.path.isdir(game_folder) and game_folder not in found:
                 found.append(game_folder)
     return found
 
@@ -110,34 +110,43 @@ def install_game(installer, game_folder):
 
 
 def scan_directory(dirname):
+    """Scan all folders and report each as installed or missing.
+
+    Both result maps use the local folder slug as the key and a list of folder
+    names as the value, just like get_game_slugs_and_folders. A colliding
+    slug can occur in both maps when only some of its folders are installed.
+    """
     slugs_map = get_game_slugs_and_folders(dirname)
     directories = get_used_directories()
     api_games = get_api_games(list(slugs_map.keys()))
     slugs_seen = set()
-    installed_map = {}
-    missing_map = {}
     for api_game in api_games:
         if api_game["slug"] in slugs_seen:
             continue
         slugs_seen.add(api_game["slug"])
-        game_folders = find_game_folders(dirname, api_game, slugs_map)
-        found = False
-        for game_folder in game_folders:
+        for game_folder in find_game_folders(dirname, api_game, slugs_map):
             if game_folder in directories:
-                installed_map[api_game["slug"]] = game_folder
-                found = True
-                break
+                continue
             full_path, installer = find_game(game_folder, api_game)
-            if full_path:
-                logger.info("Found %s in %s", api_game["name"], full_path)
-                try:
-                    install_game(installer, game_folder)
-                except MissingGameDependencyError as ex:
-                    logger.error("Skipped %s: %s", api_game["name"], ex)
-                download_lutris_media(installer["game_slug"])
-                installed_map[api_game["slug"]] = game_folder
-                found = True
-                break
-        if not found and game_folders:
-            missing_map[api_game["slug"]] = game_folders[0]
+            if not full_path:
+                continue
+            logger.info("Found %s in %s", api_game["name"], full_path)
+            try:
+                install_game(installer, game_folder)
+            except MissingGameDependencyError as ex:
+                logger.error("Skipped %s: %s", api_game["name"], ex)
+                continue
+            directories.add(game_folder)
+            download_lutris_media(installer["game_slug"])
+
+    # Partition the original folder inventory, not the API's canonical slugs:
+    # aliases, unknown folders and unsuccessful installs must remain visible.
+    installed_map: dict[str, list[str]] = {}
+    missing_map: dict[str, list[str]] = {}
+    for slug, folders in slugs_map.items():
+        for folder in folders:
+            if os.path.join(dirname, folder) in directories:
+                installed_map.setdefault(slug, []).append(folder)
+            else:
+                missing_map.setdefault(slug, []).append(folder)
     return installed_map, missing_map
