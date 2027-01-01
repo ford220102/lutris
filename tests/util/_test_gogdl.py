@@ -206,3 +206,31 @@ class TestSetupCommands(TestCase):
         path = self.write("gog-support/1/setup.exe")
         manifest = {"version": 1, "product": {"support_commands": [{"gameID": "1", "executable": "/setup.exe"}]}}
         self.assertEqual([p for p, _args in self.get_commands(manifest, {"1"})], [path])
+
+
+class TestGogdlAuthReadback(TestCase):
+    def test_malformed_auth_file_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "auth.json")
+            with patch.object(gogdl, "GOGDL_AUTH_PATH", path):
+                for payload in ("", "[", "[]", "null", json.dumps({gogdl.GOG_CLIENT_ID: "invalid"})):
+                    with self.subTest(payload=payload):
+                        with open(path, "w", encoding="utf-8") as auth_file:
+                            auth_file.write(payload)
+                        gogdl._read_back_token()
+
+    def test_corrupt_auth_does_not_hide_the_original_process_error(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "auth.json")
+            with open(path, "w", encoding="utf-8") as auth_file:
+                auth_file.write("[")
+            with (
+                patch.object(gogdl, "GOGDL_AUTH_PATH", path),
+                patch.object(gogdl.settings, "CACHE_DIR", root),
+                patch.object(gogdl, "_build_command", return_value=["gogdl"]),
+                patch.object(gogdl.subprocess, "run") as run,
+            ):
+                run.return_value.returncode = 1
+                run.return_value.stderr = "Original download error"
+                with self.assertRaisesRegex(RuntimeError, "Original download error"):
+                    gogdl.run_gogdl("info", "1", root)

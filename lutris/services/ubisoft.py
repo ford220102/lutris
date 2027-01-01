@@ -156,7 +156,7 @@ class UbisoftConnectService(OnlineService):
 
         """Iterate through patterns to find all matching files on the system"""
         for path_pattern in possible_paths:
-            full_pattern = os.path.join(base_dir, path_pattern)
+            full_pattern = os.path.join(glob.escape(base_dir), path_pattern)
             matching_paths = glob.glob(full_pattern)
 
             """Filter results to ensure we only collect actual files (ignoring directories)"""
@@ -187,7 +187,7 @@ class UbisoftConnectService(OnlineService):
         """Decrypt a cache file of Ubisoft Connect. If that fails, it's logged and None is
         returned, so the games from the web API are still listed."""
         # The key depends on the Windows user, whose name is that of the folder
-        pattern = os.path.join(base_dir, "drive_c/users/*/AppData/Local/Ubisoft Game Launcher")
+        pattern = os.path.join(glob.escape(base_dir), "drive_c/users/*/AppData/Local/Ubisoft Game Launcher")
         launcher_dirs = [(Path(launcher_dir).parts[-4], launcher_dir) for launcher_dir in glob.glob(pattern)]
         try:
             return read_vdat(path, launcher_dirs)
@@ -214,7 +214,9 @@ class UbisoftConnectService(OnlineService):
         ownership_files = []
         for launcher_dir in launcher_dirs:
             # There is one file per account
-            file_path = os.path.join(base_dir, launcher_dir, "cache/ownership", f"{self.client.user_id}.vdat")
+            file_path = os.path.join(
+                glob.escape(base_dir), launcher_dir, "cache/ownership", f"{self.client.user_id}.vdat"
+            )
             ownership_files += glob.glob(file_path)
         if not ownership_files:
             return None

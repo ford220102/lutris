@@ -96,3 +96,21 @@ class TestSteamLibrary(unittest.TestCase):
         self.assertEqual(games, [])
         self.assertIn("76561197960287930", "\n".join(logs.output))
         self.assertNotIn("SECRETKEY", "\n".join(logs.output))
+
+    def test_strict_empty_public_library_is_valid(self):
+        with patch.object(steam_config.requests, "get", return_value=_FakeResponse({"response": {"game_count": 0}})):
+            self.assertEqual(steam_config.get_steam_library("1", strict=True), [])
+
+    def test_strict_unavailable_or_invalid_library_raises(self):
+        for payload in ({}, {"response": {}}, {"response": {"games": []}}, {"response": {"game_count": 2}}):
+            with self.subTest(payload=payload):
+                with patch.object(steam_config.requests, "get", return_value=_FakeResponse(payload)):
+                    with self.assertRaises(RuntimeError):
+                        steam_config.get_steam_library("1", strict=True)
+
+    def test_strict_http_error_raises_without_parsing_response(self):
+        response = _FakeResponse({"response": {"game_count": 0}})
+        response.status_code = 400
+        with patch.object(steam_config.requests, "get", return_value=response):
+            with self.assertRaisesRegex(RuntimeError, "400"):
+                steam_config.get_steam_library("1", strict=True)

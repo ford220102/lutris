@@ -17,6 +17,17 @@ class TestLoadRaisesOnFailure(TestCase):
             with self.assertRaises(RuntimeError):
                 SteamService().load()
 
+    def test_steam_accepts_a_confirmed_empty_library(self):
+        service = SteamService()
+        with (
+            patch("lutris.services.steam.get_active_steamid64", return_value="1"),
+            patch("lutris.services.steam.get_steam_library", return_value=[]) as get_library,
+            patch.object(service, "match_games") as match_games,
+        ):
+            self.assertEqual(service.load(), [])
+        get_library.assert_called_once_with("1", strict=True)
+        match_games.assert_called_once_with()
+
     def test_lutris_library_request_fails(self):
         with (
             patch("lutris.services.lutris.read_api_key", return_value={"token": "abc"}),

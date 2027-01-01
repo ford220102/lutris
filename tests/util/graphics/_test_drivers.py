@@ -135,6 +135,19 @@ class TestGetNvidiaDriverInfo(unittest.TestCase):
         self.assertEqual(info["vendor"], "NVIDIA Corporation")
         self.assertEqual(info["version"], "525.105.17")
 
+    @patch("os.path.exists", return_value=False)
+    def test_incomplete_glxinfo_does_not_break_driver_detection(self, _mock_exists):
+        for output in ("No display", "OpenGL vendor string: Mesa\n", "OpenGL vendor string: NVIDIA Corporation\n"):
+            with self.subTest(output=output):
+                drivers.get_nvidia_driver_info.cache_clear()
+                with patch.object(drivers, "GlxInfo", return_value=glxinfo.GlxInfo(output)):
+                    self.assertEqual(drivers.get_nvidia_driver_info(), {})
+
+    @patch.object(drivers, "is_nvidia", return_value=True)
+    @patch.object(drivers, "get_nvidia_driver_info", return_value={})
+    def test_unknown_driver_version_is_not_reported_as_outdated(self, _mock_info, _mock_nvidia):
+        self.assertFalse(drivers.is_outdated())
+
     @patch("builtins.open")
     @patch("os.path.exists", return_value=True)
     def test_from_file(self, mock_path_exists, mock_open):
@@ -236,6 +249,12 @@ class TestIsNvidia(unittest.TestCase):
     @patch("builtins.open", return_value=io.StringIO(""))
     @patch("os.path.exists", side_effect=PermissionError())
     def test_not_nvidia_proc_modules(self, mock_exists, mock_open):
+        self.assertFalse(drivers.is_nvidia())
+
+    @patch.object(drivers, "GlxInfo", return_value=glxinfo.GlxInfo("No display"))
+    @patch("builtins.open", side_effect=PermissionError())
+    @patch("os.path.exists", side_effect=PermissionError())
+    def test_missing_glxinfo_vendor(self, _mock_exists, _mock_open, _mock_glxinfo):
         self.assertFalse(drivers.is_nvidia())
 
     # TODO: Add AMD GLX info and uncomment this test.

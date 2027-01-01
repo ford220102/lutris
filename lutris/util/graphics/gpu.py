@@ -111,8 +111,8 @@ def get_vk_icd_files() -> list[str]:
 @functools.cache
 def read_vulkaninfo_summary(icd_files: str = "") -> str | None:
     """Return the output of 'vulkaninfo --summary', restricted to 'icd_files' if given, or None
-    if it failed. vulkaninfo can take seconds to run on some drivers, so it runs once per set of
-    ICD files, not once per GPU."""
+    if it could not run. An empty string indicates a retryable failure.
+    vulkaninfo can take seconds to run on some drivers, so it runs once per set of ICD files."""
     if not VULKANINFO_PATH:
         return None
     env = dict(os.environ)
@@ -126,8 +126,11 @@ def read_vulkaninfo_summary(icd_files: str = "") -> str | None:
             error_result=None,
             stderr_handler=log_vulkan_loader_messages,
         )
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        # read_process_output() already logged this; callers fall back to lspci.
+    except subprocess.CalledProcessError:
+        # A broken ICD may cause the unrestricted invocation to fail. Retry with the GPU's ICD.
+        return ""
+    except (OSError, subprocess.TimeoutExpired):
+        # The executable could not run; callers fall back to lspci.
         return None
 
 

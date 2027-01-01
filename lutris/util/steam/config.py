@@ -2,6 +2,7 @@
 
 import os
 from collections import OrderedDict
+from gettext import gettext as _
 from typing import Any, Iterable
 
 import requests
@@ -145,8 +146,8 @@ def convert_steamid64_to_steamid32(steamid64: str) -> str:
     return str(steam_id.get_32_bit_community_id())
 
 
-def get_steam_library(steamid: str) -> list[dict[str, Any]]:
-    """Return the list of games owned by a SteamID"""
+def get_steam_library(steamid: str, *, strict: bool = False) -> list[dict[str, Any]]:
+    """Return games owned by a SteamID. In strict mode, reject unavailable or ambiguous libraries."""
     if not steamid:
         raise ValueError("Missing SteamID")
     steam_games_url = (
@@ -156,21 +157,32 @@ def get_steam_library(steamid: str) -> list[dict[str, Any]]:
         "&include_played_free_games=1".format(settings.STEAM_API_KEY, steamid)
     )
     response = requests.get(steam_games_url, timeout=30)
-    if response.status_code > 400:
-        logger.error("Invalid response from steam: %s", response)
+    if response.status_code >= 400:
+        logger.error("Invalid response from steam: %s", response.status_code)
+        if strict:
+            raise RuntimeError("Steam library request failed (HTTP %s)" % response.status_code)
         return []
     json_data = response.json()
-    response = json_data["response"]
-    if not response:
-        # Don't log the URL, it contains the Steam API key
+    library = json_data.get("response") if isinstance(json_data, dict) else None
+    if isinstance(library, dict):
+        games = library.get("games")
+        count = library.get("game_count")
+        if isinstance(games, list) and (games or not strict):
+            return games
+        if type(count) is int and count == 0 and ("games" not in library or games == []):
+            return []
+    if not library:
+        # Don't log the URL, it contains the Steam API key.
         logger.info("No games returned for SteamID %s, its game details may be private", steamid)
-        return []
-    if "games" in response:
-        games: list[dict[str, Any]] = response["games"]
-        return games
-    if "game_count" in response and response["game_count"] == 0:
-        return []
-    logger.error("Weird response: %s", json_data)
+    else:
+        logger.error("Unexpected Steam library response")
+    if strict:
+        raise RuntimeError(
+            _(
+                "Failed to load games. Check that your Steam profile and your game details "
+                "are both set to public during the sync."
+            )
+        )
     return []
 
 

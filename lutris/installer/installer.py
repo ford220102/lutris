@@ -107,7 +107,12 @@ class LutrisInstaller:  # pylint: disable=too-many-instance-attributes
         if self.service.id == "gog":
             service_id = game_config.get("gogid") or installer.get("gogid") or installer.get("service_id")
         if self.service.id == "humblebundle":
-            service_id = game_config.get("humbleid") or installer.get("humblestoreid") or installer.get("service_id")
+            service_id = (
+                game_config.get("humbleid")
+                or installer.get("humblestoreid")
+                or installer.get("humbleid")
+                or installer.get("service_id")
+            )
         if self.service.id == "itchio":
             service_id = game_config.get("itchid") or installer.get("itchid") or installer.get("service_id")
         if service_id:

@@ -67,8 +67,10 @@ class TestUbisoftLoad(TestCase):
 
 
 class TestUbisoftCacheFiles(TestCase):
+    prefix = "lutris-ubi-"
+
     def setUp(self):
-        temp_dir = tempfile.TemporaryDirectory()
+        temp_dir = tempfile.TemporaryDirectory(prefix=self.prefix)
         self.addCleanup(temp_dir.cleanup)
         self.launcher_dir = os.path.join(temp_dir.name, LAUNCHER_DIR)
         self.service = UbisoftConnectService()
@@ -125,3 +127,7 @@ class TestUbisoftCacheFiles(TestCase):
         ownership = b"\x0a\x05\x08\xac\x02\x10\x01" + b"\x0a\x02\x08\x05" + b"\x12\x01x"
         with patch("lutris.services.ubisoft.read_vdat", return_value=ownership):
             self.assertEqual(self.service.get_owned_install_ids(), {"300", "5"})
+
+
+class TestUbisoftCacheFilesWithLiteralPrefix(TestUbisoftCacheFiles):
+    prefix = "lutris-[ubi]-"

@@ -92,11 +92,17 @@ def _read_back_token():
     if not os.path.exists(GOGDL_AUTH_PATH):
         return
 
-    with open(GOGDL_AUTH_PATH, encoding="utf-8") as f:
-        gogdl_auth = json.load(f)
+    try:
+        with open(GOGDL_AUTH_PATH, encoding="utf-8") as f:
+            gogdl_auth = json.load(f)
+    except (OSError, ValueError):
+        logger.warning("Unable to read refreshed gogdl authentication data")
+        return
 
-    creds = gogdl_auth.get(GOG_CLIENT_ID)
-    if not creds:
+    creds = gogdl_auth.get(GOG_CLIENT_ID) if isinstance(gogdl_auth, dict) else None
+    if not isinstance(creds, dict) or not all(
+        isinstance(creds.get(key), str) and creds[key] for key in ("access_token", "refresh_token")
+    ):
         return
 
     from lutris.services.gog import GOGService
@@ -107,13 +113,19 @@ def _read_back_token():
     except Exception:
         return
 
+    if not isinstance(current_token, dict):
+        return
     if creds.get("access_token") != current_token.get("access_token"):
         updated_token = dict(current_token)
         updated_token["access_token"] = creds["access_token"]
         updated_token["refresh_token"] = creds["refresh_token"]
         updated_token["expires_in"] = creds.get("expires_in", 3600)
-        with open(service.token_path, "w", encoding="utf-8") as f:
-            json.dump(updated_token, f)
+        try:
+            with open(service.token_path, "w", encoding="utf-8") as f:
+                json.dump(updated_token, f)
+        except OSError:
+            logger.warning("Unable to save refreshed gogdl authentication data")
+            return
         logger.info("Updated Lutris GOG token from gogdl refresh")
 
 

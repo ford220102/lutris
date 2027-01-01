@@ -3,6 +3,7 @@
 import json
 import unittest
 
+from lutris.installer.installer import LutrisInstaller
 from lutris.services.humblebundle import HumbleBundleService
 
 
@@ -69,3 +70,13 @@ class TestGenerateInstallers(unittest.TestCase):
 
         self.assertEqual(self.service.generate_installers(db_game), [])
         self.assertEqual(self.service.generate_installer(db_game), {})
+
+    def test_generated_installers_resolve_the_service_appid(self):
+        for platform, filename in (("linux", "Game.tar.gz"), ("windows", "Game-Setup.exe")):
+            with self.subTest(platform=platform):
+                generated = self.service.generate_installer(make_db_game(make_download(platform, filename)))
+                installer = object.__new__(LutrisInstaller)
+                installer.script = generated["script"]
+                installer.service = self.service
+                self.assertEqual(installer.get_appid(generated), "anomalywarzoneearth")
+                self.assertEqual(installer.get_appid(generated, initial="explicit"), "explicit")

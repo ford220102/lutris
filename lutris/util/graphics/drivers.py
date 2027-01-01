@@ -68,16 +68,18 @@ def get_nvidia_driver_info() -> DriverInfoDict:
 
     def invoke_glxinfo() -> dict[str, str]:
         glx_info = GlxInfo()
+        vendor = getattr(glx_info, "opengl_vendor", "")
+        version = getattr(glx_info, "opengl_version", "").split()
+        if "nvidia" not in vendor.lower() or not version:
+            logger.warning("NVIDIA driver version unavailable from glxinfo")
+            return {}
         platform = read_process_output(["uname", "-s"])
         arch = read_process_output(["uname", "-m"])
-        vendor = glx_info.opengl_vendor  # type: ignore[attr-defined]
-        if "nvidia" not in vendor.lower():
-            raise RuntimeError("Expected NVIDIA vendor information, received %s." % vendor)
         return {
             "vendor": vendor,
             "platform": platform,
             "arch": arch,
-            "version": glx_info.opengl_version.rsplit(maxsplit=1)[-1],  # type: ignore[attr-defined]
+            "version": version[-1],
         }
 
     try:
@@ -172,7 +174,7 @@ def is_nvidia() -> bool:
     except OSError:
         logger.error("Could not access /proc/modules to find the Nvidia drivers. Nvidia card may not be detected.")
     glx_info = GlxInfo()
-    return "NVIDIA" in glx_info.opengl_vendor  # type: ignore[attr-defined]
+    return "nvidia" in getattr(glx_info, "opengl_vendor", "").lower()
 
 
 def get_gpu_cards() -> Iterable[str]:
@@ -221,13 +223,13 @@ def is_outdated() -> bool:
     if not is_nvidia():
         return False
     driver_info = get_nvidia_driver_info()
-    driver_version = driver_info["version"]
+    driver_version = driver_info.get("version")
     if not driver_version:
         logger.error("Failed to get Nvidia version")
-        return True
+        return False
     try:
         major_version = int(driver_version.split(".")[0])
     except (IndexError, ValueError) as ex:
         logger.exception("Failed to parse Nvidia version: %s", ex)
-        return True
+        return False
     return major_version < MIN_RECOMMENDED_NVIDIA_DRIVER

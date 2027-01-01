@@ -78,6 +78,21 @@ class TestVulkaninfo(unittest.TestCase):
         )
         self.assertEqual(nvidia.name, "NVIDIA GeForce RTX 4090")
 
+    def test_nonzero_exit_retries_with_icd_files(self, _lspci):
+        error = subprocess.CalledProcessError(1, "vulkaninfo")
+        with patch.object(gpu.system, "read_process_output", side_effect=[error, VULKANINFO_SUMMARY]) as read_output:
+            nvidia = make_gpu("card0")
+        self.assertEqual(read_output.call_count, 2)
+        self.assertEqual(read_output.call_args.kwargs["env"]["VK_DRIVER_FILES"], nvidia.icd_files)
+        self.assertEqual(nvidia.name, "NVIDIA GeForce RTX 4090")
+
+    def test_nonzero_exit_twice_falls_back_to_lspci(self, _lspci):
+        error = subprocess.CalledProcessError(1, "vulkaninfo")
+        with patch.object(gpu.system, "read_process_output", side_effect=error) as read_output:
+            nvidia = make_gpu("card0")
+        self.assertEqual(read_output.call_count, 2)
+        self.assertEqual(nvidia.name, "lspci name")
+
     def test_failure_falls_back_to_lspci_and_is_not_retried(self, _lspci):
         error = subprocess.TimeoutExpired("vulkaninfo", 5)
         with patch.object(gpu.system, "read_process_output", side_effect=error) as read_output:

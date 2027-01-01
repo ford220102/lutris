@@ -95,16 +95,7 @@ class SteamService(BaseService):
         steamid = get_active_steamid64()
         if not steamid:
             raise RuntimeError(_("Unable to find your SteamID in the Steam configuration. Is Steam logged in?"))
-        steam_games = get_steam_library(steamid)
-        if not steam_games:
-            # An empty library almost always means the separate "Game details"
-            # setting is private, even when the profile itself is public.
-            raise RuntimeError(
-                _(
-                    "Failed to load games. Check that your Steam profile and your game details "
-                    "are both set to public during the sync."
-                )
-            )
+        steam_games = get_steam_library(steamid, strict=True)
         for steam_game in steam_games:
             if steam_game["appid"] in self.excluded_appids:
                 continue
@@ -118,9 +109,11 @@ class SteamService(BaseService):
 
         if service_game:
             # Copy playtimes from Steam's data
+            steam_game_playtime = json.loads(service_game["details"]).get("playtime_forever")
+            if type(steam_game_playtime) not in (int, float):
+                return
+            playtime = steam_game_playtime / 60
             for game in get_games(filters={"service": self.id, "service_id": service_game["appid"]}):
-                steam_game_playtime = json.loads(service_game["details"]).get("playtime_forever")
-                playtime = steam_game_playtime / 60
                 sql.db_update(settings.DB_PATH, "games", {"playtime": playtime}, conditions={"id": game["id"]})
 
     def get_installer_files(self, installer, _installer_file_id):
