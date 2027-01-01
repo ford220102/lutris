@@ -93,11 +93,13 @@ release: build-source upload upload-ppa
 # committed tree (HEAD) so nothing untracked ends up in the tarball. Only
 # needs git and dpkg-dev: no gbp, no debhelper and no signing key, so it
 # also runs on non-Debian hosts and on CI.
+# OBS only consumes the .dsc and source tarball; dpkg-source builds both
+# directly without requiring an installed Debian package database.
 obs-source:
 	rm -rf ${OBS_BUILD_DIR}
 	mkdir -p ${OBS_BUILD_DIR}/${OBS_SOURCE_NAME}
 	git archive HEAD | tar -x -C ${OBS_BUILD_DIR}/${OBS_SOURCE_NAME}
-	cd ${OBS_BUILD_DIR}/${OBS_SOURCE_NAME} && dpkg-buildpackage -S -us -uc -d -nc
+	cd ${OBS_BUILD_DIR}/${OBS_SOURCE_NAME} && dpkg-source -b .
 	rm -rf ${OBS_BUILD_DIR}/${OBS_SOURCE_NAME}
 
 # Replaces the sources of the OBS package with the ones obs-source built.
